@@ -30,10 +30,13 @@ from frontend.theme import inject_theme
 from frontend.views.alerts import render_alerts
 from frontend.views.analytics import render_analytics
 from frontend.views.dataset import render_dataset
+from frontend.views.emergency import render_emergency_center, render_token_guardian_panel
+from frontend.views.guardians import render_guardians
 from frontend.views.live import render_live
 from frontend.views.models import render_models
 from frontend.views.overview import render_overview
 from frontend.views.settings import render_settings
+from frontend.views.simple_home import render_simple_home
 
 API_URL = os.environ.get("WIFISENSE_API_URL", "http://127.0.0.1:8000")
 
@@ -43,9 +46,17 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
+SIMPLE_PAGES = {
+    "Home Status": render_simple_home,
+    "Safety & Guardian": render_emergency_center,
+    "Alerts & Check": render_alerts,
+}
+
 NAV_PAGES = {
     "Overview": render_overview,
     "Live": render_live,
+    "Safety & Guardian": render_emergency_center,
+    "Guardians": render_guardians,
     "Alerts": render_alerts,
     "Analytics": render_analytics,
     "Dataset": render_dataset,
@@ -93,7 +104,7 @@ def _render_sign_in(probe: WiFiSenseAPIClient) -> None:
             f'<div class="ws-login-badge">{BRAND_SVG}</div>'
             f'<h1 class="ws-login-title">Wi-FiSense Sign In</h1>'
             f'<div class="ws-login-sub">'
-            f'Privacy-preserving Wi-Fi CSI research dashboard &bull; No cameras or audio'
+            f'Privacy-preserving Wi-Fi fall detection dashboard &bull; No cameras or audio'
             f'</div></div>',
             unsafe_allow_html=True,
         )
@@ -116,7 +127,8 @@ def _render_sign_in(probe: WiFiSenseAPIClient) -> None:
         st.markdown("<div style='height:0.65rem;'></div>", unsafe_allow_html=True)
         render_callout(
             "Local Research Prototype",
-            "Authenticated access required. Protected by expiring HMAC-SHA256 bearer tokens and RBAC.",
+            "What this does: Watches room movement using Wi-Fi signals without cameras or microphones. "
+            "Authorized sign-in is required.",
             tone="blue",
         )
     render_footer()
@@ -131,6 +143,15 @@ def main() -> None:
         probe.health()
     except Exception as exc:  # noqa: BLE001
         _render_backend_unreachable(exc)
+        return
+
+    # Standalone mobile-friendly Guardian Emergency Response Link (token-authenticated)
+    guardian_tok = st.query_params.get("guardian_token", "")
+    if isinstance(guardian_tok, list):
+        guardian_tok = guardian_tok[0] if guardian_tok else ""
+    if guardian_tok:
+        render_token_guardian_panel(probe, str(guardian_tok))
+        render_footer()
         return
 
     if "auth_token" not in st.session_state:
@@ -150,15 +171,36 @@ def main() -> None:
         st.session_state["auth_user"] = None
         st.rerun()
 
-    st.sidebar.markdown('<div class="ws-nav-label">Navigation</div>', unsafe_allow_html=True)
-    page = st.sidebar.radio(
-        "Navigation",
-        list(NAV_PAGES.keys()),
+    st.sidebar.markdown('<div class="ws-nav-label">Dashboard Mode</div>', unsafe_allow_html=True)
+    default_mode_idx = 1 if role == "admin" else 0
+    mode = st.sidebar.radio(
+        "Dashboard Mode",
+        ["Simple View", "Advanced View"],
+        index=default_mode_idx,
         label_visibility="collapsed",
+        key="ws_view_mode",
     )
 
+    st.sidebar.markdown('<div class="ws-nav-label">Navigation</div>', unsafe_allow_html=True)
+    if mode == "Simple View":
+        page = st.sidebar.radio(
+            "Simple Navigation",
+            list(SIMPLE_PAGES.keys()),
+            label_visibility="collapsed",
+            key="ws_simple_nav",
+        )
+        renderer = SIMPLE_PAGES[page]
+    else:
+        page = st.sidebar.radio(
+            "Navigation",
+            list(NAV_PAGES.keys()),
+            label_visibility="collapsed",
+            key="ws_adv_nav",
+        )
+        renderer = NAV_PAGES[page]
+
     client = _api(token=st.session_state["auth_token"])
-    NAV_PAGES[page](client, role)
+    renderer(client, role)
     render_footer()
 
 

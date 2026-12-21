@@ -172,6 +172,68 @@ class DatabaseRepository:
             )
             conn.commit()
 
+    def list_environments(self) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM environments ORDER BY created_at_utc DESC"
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def upsert_environment(
+        self,
+        environment_id: str,
+        name: str,
+        description: Optional[str] = None,
+        actor: str = "admin",
+    ) -> dict[str, Any]:
+        env_id = environment_id.strip()
+        env_name = name.strip()
+        if not env_id or not env_name:
+            raise ValueError("Both environment_id and room name are required.")
+        now = utc_now_iso()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO environments (environment_id, name, description, created_at_utc)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(environment_id) DO UPDATE SET
+                    name = excluded.name,
+                    description = excluded.description
+                """,
+                (env_id, env_name, (description or "").strip() or None, now),
+            )
+            conn.commit()
+            row = conn.execute(
+                "SELECT * FROM environments WHERE environment_id = ?", (env_id,)
+            ).fetchone()
+        self.add_log(
+            "environment_saved",
+            actor=actor,
+            target=env_id,
+            details={"name": env_name},
+        )
+        return dict(row)
+
+    def delete_environment(self, environment_id: str, actor: str = "admin") -> bool:
+        with self._connect() as conn:
+            linked = conn.execute(
+                "SELECT COUNT(*) FROM sessions WHERE environment_id = ?",
+                (environment_id,),
+            ).fetchone()[0]
+            if linked > 0:
+                raise ValueError(
+                    f"Cannot delete room '{environment_id}': {linked} session(s) reference it."
+                )
+            cur = conn.execute(
+                "DELETE FROM environments WHERE environment_id = ?",
+                (environment_id,),
+            )
+            conn.commit()
+            deleted = cur.rowcount > 0
+        if deleted:
+            self.add_log("environment_deleted", actor=actor, target=environment_id)
+        return deleted
+
     def ensure_participant(
         self, participant_id: str, consent_recorded: bool = False
     ) -> None:
@@ -225,6 +287,62 @@ class DatabaseRepository:
                     receiver_placement,
                     data_path,
                     frame_count,
+                    int(validation_passed),
+                    int(is_replay),
+                    started_at_utc,
+                    ended_at_utc,
+                ),
+            )
+            conn.commit()
+
+    def upsert_live_session(
+        self,
+        session_id: str,
+        source_type: str,
+        source_name: str,
+        device_id: str,
+        participant_id: Optional[str],
+        environment_id: Optional[str],
+        receiver_placement: Optional[str],
+        data_path: Optional[str],
+        total_frame_count: int,
+        validation_passed: bool,
+        is_replay: bool,
+        started_at_utc: str,
+        ended_at_utc: Optional[str],
+    ) -> None:
+        """Insert or update a live session row WITHOUT triggering DELETE CASCADE."""
+        if participant_id:
+            self.ensure_participant(participant_id)
+        if environment_id:
+            self.ensure_environment(environment_id)
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO sessions (
+                    session_id, source_type, source_name, device_id, participant_id,
+                    environment_id, receiver_placement, data_path, frame_count,
+                    validation_passed, is_replay, started_at_utc, ended_at_utc
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(session_id) DO UPDATE SET
+                    frame_count = MAX(sessions.frame_count, excluded.frame_count),
+                    validation_passed = excluded.validation_passed,
+                    ended_at_utc = CASE
+                        WHEN sessions.ended_at_utc IS NULL OR excluded.ended_at_utc > sessions.ended_at_utc
+                        THEN excluded.ended_at_utc
+                        ELSE sessions.ended_at_utc
+                    END
+                """,
+                (
+                    session_id,
+                    source_type,
+                    source_name,
+                    device_id,
+                    participant_id,
+                    environment_id,
+                    receiver_placement,
+                    data_path,
+                    int(total_frame_count),
                     int(validation_passed),
                     int(is_replay),
                     started_at_utc,

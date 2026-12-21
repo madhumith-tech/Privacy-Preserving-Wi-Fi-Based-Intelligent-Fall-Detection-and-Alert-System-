@@ -27,6 +27,16 @@ def render_models(client: WiFiSenseAPIClient, role: str) -> None:
     models = data["models"]
     active_ver = str(data.get("active_version") or "none")
     prev_ver = data.get("previous_version")
+    model_status = str(data.get("model_status") or "unavailable")
+    diagnostics = data.get("model_diagnostics") or []
+
+    status_label_map = {
+        "active": ("MODEL ACTIVE", "green"),
+        "available": ("REGISTERED (INACTIVE)", "blue"),
+        "training_required": ("TRAINING REQUIRED", "amber"),
+        "unavailable": ("MODEL UNAVAILABLE", "pink"),
+    }
+    st_label, st_tone = status_label_map.get(model_status, (model_status.upper(), "neutral"))
 
     render_page_hero(
         eyebrow="Model Governance",
@@ -36,12 +46,23 @@ def render_models(client: WiFiSenseAPIClient, role: str) -> None:
             "Automatic rollback protects the active pipeline on verification failure."
         ),
         badges=[
+            (st_label, st_tone),
             ("SHA-256 VERIFIED", "green"),
             ("ADMIN CONTROLS" if role == "admin" else "READ-ONLY", "purple" if role == "admin" else "neutral"),
         ],
     )
 
     render_callout("Model Validation Honesty Label", str(data["honesty_label"]), tone="amber")
+
+    if model_status == "training_required":
+        render_callout(
+            "Model Training Required — Weights Not Present on Disk",
+            "Metadata manifests exist under trained_models/, but serialized .joblib model files are "
+            "git-ignored and absent locally. Wi-FiSense honestly falls back to basic signal_only "
+            "rules until you train legitimate models using scripts/train_baseline.py or "
+            "scripts/evaluate_wifall.py with approved datasets (Zenodo 7791532, WiFall, or REAL captures).",
+            tone="pink",
+        )
 
     k1, k2, k3 = st.columns(3)
     with k1:
@@ -50,7 +71,7 @@ def render_models(client: WiFiSenseAPIClient, role: str) -> None:
             active_ver,
             "Currently loaded by FastAPI",
             tone="purple",
-            badge=("ACTIVE", "green"),
+            badge=(st_label, st_tone),
             compact=True,
         )
     with k2:
@@ -65,13 +86,32 @@ def render_models(client: WiFiSenseAPIClient, role: str) -> None:
         render_kpi_card(
             "Registered Bundles",
             len(models),
-            "Discovered in trained_models/",
+            "Verified bundles in SQLite",
             tone="blue",
         )
 
+    if diagnostics:
+        render_section_header(
+            "Bundle Diagnostics (Disk Scan)",
+            "Exact SHA-256 and missing-artifact verification status for every folder in trained_models/",
+        )
+        diag_rows = [
+            {
+                "Bundle Folder": d.get("version"),
+                "Status": d.get("status"),
+                "Missing Files": ", ".join(d.get("missing_files") or []) or "none",
+                "Details": d.get("reason"),
+            }
+            for d in diagnostics
+        ]
+        st.dataframe(pd.DataFrame(diag_rows), width="stretch")
+
     render_section_header("Registered Model Bundles", "Verified metadata from SQLite model_versions")
     if not models:
-        render_empty_state("no data", "No SHA-256 verified model bundles found in trained_models/.")
+        render_empty_state(
+            "no data",
+            "No SHA-256 verified model bundles are currently registered. Train or restore valid model.joblib artifacts first.",
+        )
         return
 
     st.dataframe(pd.DataFrame(models), width="stretch")

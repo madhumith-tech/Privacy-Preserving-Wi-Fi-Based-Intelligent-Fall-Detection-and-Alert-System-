@@ -118,7 +118,7 @@ def render_settings(client: WiFiSenseAPIClient, role: str) -> None:
         )
         return
 
-    render_section_header("Update Thresholds & Retention", "Changes are logged to audit trail")
+    render_section_header("Update Thresholds, Timeouts & Retention", "Changes are persisted and logged to audit trail")
     with st.form("settings_form"):
         f1, f2 = st.columns(2)
         with f1:
@@ -132,6 +132,12 @@ def render_settings(client: WiFiSenseAPIClient, role: str) -> None:
                 value=float(cfg["verification"]["stage1"]["min_peak_change_rate"]),
                 min_value=1.0,
             )
+            person_to = st.number_input(
+                "Person confirmation timeout (s)",
+                value=float(cfg.get("person_response_timeout_seconds", 60.0)),
+                min_value=5.0,
+                max_value=3600.0,
+            )
         with f2:
             cool_s = st.number_input(
                 "Stage 2 cooldown (s)",
@@ -139,6 +145,12 @@ def render_settings(client: WiFiSenseAPIClient, role: str) -> None:
                 min_value=0.0,
             )
             ret_d = st.number_input("Retention days", value=int(cfg["retention_days"]), min_value=1)
+            guardian_to = st.number_input(
+                "Guardian response timeout (s)",
+                value=float(cfg.get("guardian_response_timeout_seconds", 180.0)),
+                min_value=10.0,
+                max_value=7200.0,
+            )
         if st.form_submit_button("Apply Settings", type="primary"):
             try:
                 client.update_settings(
@@ -147,11 +159,33 @@ def render_settings(client: WiFiSenseAPIClient, role: str) -> None:
                         "min_peak_change_rate": peak_rate,
                         "cooldown_seconds": cool_s,
                         "retention_days": int(ret_d),
+                        "person_response_timeout_seconds": person_to,
+                        "guardian_response_timeout_seconds": guardian_to,
                     }
                 )
-                render_callout("Settings Updated", "Settings updated and logged.", tone="green")
+                render_callout("Settings Updated", "Settings updated, persisted, and logged.", tone="green")
             except Exception as exc:  # noqa: BLE001
                 handle_view_error(exc)
+
+    notif_cfg = cfg.get("notification_channel") or {}
+    render_section_header("SMTP Email Channel (Read-Only Status)", "Edit .env to configure credentials — never exposed here")
+    render_kv_grid(
+        [
+            ("SMTP Enabled", "YES" if notif_cfg.get("enabled") else "NO", "green" if notif_cfg.get("enabled") else "amber"),
+            ("SMTP Configured", "YES" if notif_cfg.get("configured") else "NO", "green" if notif_cfg.get("configured") else "amber"),
+            ("From (Masked)", notif_cfg.get("from_masked", "unset"), None),
+            ("Port / TLS", f"{notif_cfg.get('port', 587)} / TLS={notif_cfg.get('use_tls')}", "blue"),
+        ],
+        card_wrap=True,
+    )
+
+    try:
+        migs = client.migrations().get("migrations", [])
+        if migs:
+            with st.expander("Applied SQLite Schema Migrations", expanded=False):
+                st.dataframe(pd.DataFrame(migs), width="stretch")
+    except Exception:  # noqa: BLE001
+        pass
 
     render_section_header("Maintenance Operations", "Retention purge & SQLite online backup")
     m1, m2 = st.columns(2)

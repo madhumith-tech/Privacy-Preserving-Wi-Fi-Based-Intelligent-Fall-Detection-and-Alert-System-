@@ -195,3 +195,87 @@ def render_dataset(client: WiFiSenseAPIClient, role: str) -> None:
         render_empty_state("no data", "No database sessions available.")
     else:
         st.dataframe(pd.DataFrame(sessions), width="stretch")
+        with st.container(border=True):
+            st.markdown("**Export or Manage Session Recording**")
+            s_ids = [s["session_id"] for s in sessions]
+            target_sid = st.selectbox("Select session", s_ids, key="manage_sid")
+            ec1, ec2 = st.columns(2)
+            with ec1:
+                if st.button("Prepare Export Download", key="btn_prep_export"):
+                    try:
+                        blob, fname = client.export_session(target_sid)
+                        st.session_state["export_ready"] = (target_sid, fname, blob)
+                    except Exception as exc:  # noqa: BLE001
+                        handle_view_error(exc)
+                ready = st.session_state.get("export_ready")
+                if ready and ready[0] == target_sid:
+                    st.download_button(
+                        f"Download {ready[1]}",
+                        data=ready[2],
+                        file_name=ready[1],
+                        mime="application/octet-stream",
+                        key="dl_session_btn",
+                    )
+            with ec2:
+                if role == "admin":
+                    confirm_del = st.checkbox(
+                        "I understand deleting this session permanently removes its predictions, verifications, and labels.",
+                        key="confirm_del_session",
+                    )
+                    if st.button("Delete Selected Session", key="btn_del_session", disabled=not confirm_del):
+                        try:
+                            client.delete_session(target_sid)
+                            st.session_state.pop("export_ready", None)
+                            render_callout("Session Deleted", f"Removed session {target_sid}.", tone="amber")
+                            st.rerun()
+                        except Exception as exc:  # noqa: BLE001
+                            handle_view_error(exc)
+                else:
+                    st.caption("Session deletion requires admin role.")
+
+    # Named Rooms / Indoor Zones (uses existing SQLite environments table)
+    render_section_header(
+        "Indoor Rooms / Zones",
+        "Manually configured room labels (does NOT perform automatic real-time GPS or indoor tracking)",
+    )
+    try:
+        envs = client.environments().get("environments", [])
+    except Exception as exc:  # noqa: BLE001
+        envs = []
+        handle_view_error(exc)
+
+    if not envs:
+        render_empty_state(
+            "no data",
+            "No rooms configured yet. Admins can add names like 'Living Room' or 'Bedroom'.",
+        )
+    else:
+        st.dataframe(pd.DataFrame(envs), width="stretch")
+
+    if role == "admin":
+        rc1, rc2 = st.columns(2)
+        with rc1:
+            with st.form("save_env_form"):
+                st.markdown("**Add or Update Room / Zone**")
+                eid = st.text_input("Room ID (e.g., room_living)")
+                ename = st.text_input("Friendly Room Name (e.g., Living Room)")
+                edesc = st.text_input("Notes (optional)")
+                if st.form_submit_button("Save Room", type="primary"):
+                    try:
+                        client.save_environment(eid, ename, edesc)
+                        render_callout("Room Saved", f"Saved room '{ename}'.", tone="green")
+                        st.rerun()
+                    except Exception as exc:  # noqa: BLE001
+                        handle_view_error(exc)
+        with rc2:
+            if envs:
+                with st.container(border=True):
+                    st.markdown("**Delete Unused Room**")
+                    del_eid = st.selectbox("Room to delete", [e["environment_id"] for e in envs], key="del_env_id")
+                    if st.button("Delete Room", key="btn_del_env"):
+                        try:
+                            client.delete_environment(del_eid)
+                            render_callout("Room Deleted", f"Deleted room '{del_eid}'.", tone="amber")
+                            st.rerun()
+                        except Exception as exc:  # noqa: BLE001
+                            handle_view_error(exc)

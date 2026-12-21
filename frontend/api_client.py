@@ -157,3 +157,150 @@ class WiFiSenseAPIClient:
 
     def logs(self) -> dict[str, Any]:
         return self._get("/logs")
+
+    def hardware_status(self, probe: bool = False) -> dict[str, Any]:
+        return self._get("/hardware/status", {"probe": str(probe).lower()})
+
+    def live_status(self) -> dict[str, Any]:
+        return self._get("/live/status")
+
+    def start_live(
+        self, port: Optional[str] = None, baud_rate: Optional[int] = None
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {}
+        if port:
+            body["port"] = port
+        if baud_rate is not None:
+            body["baud_rate"] = int(baud_rate)
+        return self._post("/live/start", body)
+
+    def stop_live(self) -> dict[str, Any]:
+        return self._post("/live/stop", {})
+
+    def alert_reviews(self, alert_id: str) -> dict[str, Any]:
+        return self._get(f"/alerts/{alert_id}/reviews")
+
+    def environments(self) -> dict[str, Any]:
+        return self._get("/environments")
+
+    def save_environment(
+        self, environment_id: str, name: str, description: str = ""
+    ) -> dict[str, Any]:
+        return self._post(
+            "/environments",
+            {
+                "environment_id": environment_id,
+                "name": name,
+                "description": description,
+            },
+        )
+
+    def delete_environment(self, environment_id: str) -> dict[str, Any]:
+        return self._delete(f"/environments/{environment_id}")
+
+    def export_session(self, session_id: str) -> tuple[bytes, str]:
+        with self._client() as client:
+            resp = client.get(
+                f"{self.base_url}/datasets/{session_id}/export",
+                headers=self._headers(),
+            )
+            resp.raise_for_status()
+            disp = resp.headers.get("content-disposition", "")
+            filename = f"{session_id}.jsonl"
+            if "filename=" in disp:
+                filename = disp.split("filename=", 1)[1].strip().strip('"')
+            return resp.content, filename
+
+    def delete_session(self, session_id: str) -> dict[str, Any]:
+        return self._delete(f"/datasets/sessions/{session_id}")
+
+    # --- Stages 5–7: Person Confirmation, Guardians, Responses & Notifications ---
+    def events(self, limit: int = 100) -> dict[str, Any]:
+        return self._get("/events", {"limit": limit})
+
+    def event_timeline(self, event_id: str) -> dict[str, Any]:
+        return self._get(f"/events/{event_id}")
+
+    def process_timeouts(self) -> dict[str, Any]:
+        return self._post("/events/process-timeouts", {})
+
+    def submit_person_response(
+        self, event_id: str, response: str, notes: str = ""
+    ) -> dict[str, Any]:
+        return self._post(
+            f"/events/{event_id}/person-response",
+            {"response": response, "notes": notes},
+        )
+
+    def notify_event_guardians(
+        self, event_id: str, trigger_reason: str = "manual_test"
+    ) -> dict[str, Any]:
+        return self._post(
+            f"/events/{event_id}/notify",
+            {"trigger_reason": trigger_reason},
+        )
+
+    def create_guardian_link(self, event_id: str, guardian_id: str) -> dict[str, Any]:
+        return self._post(
+            f"/events/{event_id}/guardian-link",
+            {"guardian_id": guardian_id},
+        )
+
+    def submit_guardian_response(
+        self, event_id: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        return self._post(f"/events/{event_id}/guardian-response", payload)
+
+    def get_guardian_event_by_token(self, token: str) -> dict[str, Any]:
+        return self._get(f"/guardian-response/{token}")
+
+    def submit_guardian_response_by_token(
+        self, token: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        return self._post(f"/guardian-response/{token}", payload)
+
+    def guardians(self) -> dict[str, Any]:
+        return self._get("/guardians")
+
+    def create_guardian(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._post("/guardians", payload)
+
+    def update_guardian(self, guardian_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._post(f"/guardians/{guardian_id}", payload)
+
+    def verify_guardian(self, guardian_id: str) -> dict[str, Any]:
+        return self._post(f"/guardians/{guardian_id}/verify", {})
+
+    def delete_guardian(self, guardian_id: str) -> dict[str, Any]:
+        return self._delete(f"/guardians/{guardian_id}")
+
+    def guardian_assignments(self, participant_id: Optional[str] = None) -> dict[str, Any]:
+        params = {"participant_id": participant_id} if participant_id else None
+        return self._get("/guardian-assignments", params=params)
+
+    def assign_guardian(
+        self, guardian_id: str, participant_id: str, priority: int = 1
+    ) -> dict[str, Any]:
+        return self._post(
+            "/guardian-assignments",
+            {
+                "guardian_id": guardian_id,
+                "participant_id": participant_id,
+                "priority": int(priority),
+            },
+        )
+
+    def remove_guardian_assignment(
+        self, guardian_id: str, participant_id: str
+    ) -> dict[str, Any]:
+        return self._delete(f"/guardian-assignments/{guardian_id}/{participant_id}")
+
+    def notifications(self, event_id: Optional[str] = None) -> dict[str, Any]:
+        params = {"event_id": event_id} if event_id else None
+        return self._get("/notifications", params=params)
+
+    def notification_status(self) -> dict[str, Any]:
+        return self._get("/notifications/status")
+
+    def migrations(self) -> dict[str, Any]:
+        return self._get("/database/migrations")

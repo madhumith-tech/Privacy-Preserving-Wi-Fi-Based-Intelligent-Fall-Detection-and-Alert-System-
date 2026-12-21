@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 import os
 from pathlib import Path
 from typing import Any, Optional
@@ -37,6 +38,17 @@ class ReplayRequest(BaseModel):
     max_frames: int = Field(default=3600, ge=10, le=20000)
 
 
+class LiveStartRequest(BaseModel):
+    port: Optional[str] = Field(default=None, max_length=64)
+    baud_rate: Optional[int] = Field(default=None, ge=9600, le=2000000)
+
+
+class EnvironmentRequest(BaseModel):
+    environment_id: str = Field(..., min_length=1, max_length=64)
+    name: str = Field(..., min_length=1, max_length=100)
+    description: Optional[str] = Field(default=None, max_length=300)
+
+
 class AcknowledgeRequest(BaseModel):
     note: Optional[str] = None
 
@@ -55,6 +67,69 @@ class SettingsUpdateRequest(BaseModel):
     min_peak_change_rate: Optional[float] = Field(default=None, gt=0.0, le=1000.0)
     cooldown_seconds: Optional[float] = Field(default=None, ge=0.0, le=3600.0)
     retention_days: Optional[int] = Field(default=None, ge=1, le=3650)
+    person_response_timeout_seconds: Optional[float] = Field(default=None, ge=5.0, le=3600.0)
+    guardian_response_timeout_seconds: Optional[float] = Field(default=None, ge=10.0, le=7200.0)
+
+
+class GuardianCreateRequest(BaseModel):
+    full_name: str = Field(..., min_length=2, max_length=120)
+    relationship: str = Field(..., min_length=2, max_length=64)
+    email: Optional[str] = Field(default=None, max_length=160)
+    phone: Optional[str] = Field(default=None, max_length=40)
+    preferred_channel: str = "email"
+    notify_on_possible_fall: bool = False
+    notify_on_needs_help: bool = True
+    notify_on_unresponsive: bool = True
+    notes: Optional[str] = Field(default=None, max_length=400)
+
+
+class GuardianUpdateRequest(BaseModel):
+    full_name: Optional[str] = Field(default=None, min_length=2, max_length=120)
+    relationship: Optional[str] = Field(default=None, min_length=2, max_length=64)
+    email: Optional[str] = Field(default=None, max_length=160)
+    phone: Optional[str] = Field(default=None, max_length=40)
+    preferred_channel: Optional[str] = None
+    notify_on_possible_fall: Optional[bool] = None
+    notify_on_needs_help: Optional[bool] = None
+    notify_on_unresponsive: Optional[bool] = None
+    is_active: Optional[bool] = None
+    notes: Optional[str] = Field(default=None, max_length=400)
+
+
+class GuardianAssignRequest(BaseModel):
+    guardian_id: str = Field(..., min_length=2, max_length=64)
+    participant_id: str = Field(..., min_length=1, max_length=64)
+    priority: int = Field(default=1, ge=1, le=10)
+
+
+class PersonResponseRequest(BaseModel):
+    response: str = Field(..., pattern="^(ok|needs_help)$")
+    notes: Optional[str] = Field(default=None, max_length=400)
+
+
+class NotifyEventRequest(BaseModel):
+    trigger_reason: str = Field(default="manual_test", max_length=64)
+
+
+class GuardianLinkRequest(BaseModel):
+    guardian_id: str = Field(..., min_length=2, max_length=64)
+
+
+class GuardianActionRequest(BaseModel):
+    action: str = Field(
+        ...,
+        pattern="^(acknowledged|arrange_assistance|preferred_hospital|handle_personally|resolved)$",
+    )
+    guardian_id: Optional[str] = Field(default=None, max_length=64)
+    guardian_label: Optional[str] = Field(default=None, max_length=120)
+    person_contacted: Optional[bool] = None
+    person_safety_verified: Optional[bool] = None
+    assistance_still_required: Optional[bool] = None
+    hospital_name: Optional[str] = Field(default=None, max_length=160)
+    hospital_address: Optional[str] = Field(default=None, max_length=300)
+    hospital_contact: Optional[str] = Field(default=None, max_length=80)
+    hospital_location_note: Optional[str] = Field(default=None, max_length=240)
+    notes: Optional[str] = Field(default=None, max_length=500)
 
 
 class CreateUserRequest(BaseModel):
@@ -94,18 +169,33 @@ def create_app(
     models_dir: str | Path = "trained_models",
     datasets_dir: str | Path = "datasets",
     evaluation_dir: str | Path = "evaluation",
+    notifier: Any = None,
 ) -> FastAPI:
     """Create and configure the hardened FastAPI instance owning Wi-FiSense."""
     load_dotenv(override=False)
     resolved_db = db_path if db_path is not None else os.environ.get("WIFISENSE_DB_PATH", "datasets/wifisense.db")
-    app = FastAPI(title="Wi-FiSense API", version="0.7.0", docs_url=None, redoc_url=None)
     svc = PipelineService(
         db_path=resolved_db,
         config_path=config_path,
         models_dir=models_dir,
         datasets_dir=datasets_dir,
         evaluation_dir=evaluation_dir,
+        notifier=notifier,
     )
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        try:
+            yield
+        finally:
+            if svc.live_worker.is_running():
+                svc.live_worker.stop()
+            with svc._live_contexts_lock:  # noqa: SLF001
+                remaining = list(svc._live_contexts.keys())  # noqa: SLF001
+            for sid in remaining:
+                svc.close_live_session(sid, actor="lifespan_shutdown")
+
+    app = FastAPI(title="Wi-FiSense API", version="0.8.0", docs_url=None, redoc_url=None, lifespan=lifespan)
     secret_key, ephemeral_secret = resolve_secret_key()
     ttl_minutes = int(os.environ.get("WIFISENSE_TOKEN_TTL_MINUTES", "60"))
     max_attempts = int(os.environ.get("WIFISENSE_MAX_LOGIN_ATTEMPTS", "5"))
@@ -219,11 +309,26 @@ def create_app(
     def get_overview(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
         return svc.get_overview()
 
+    @app.get("/hardware/status")
+    def get_hardware_status(
+        probe: bool = False,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        return svc.get_hardware_status(probe_stream=probe)
+
+    @app.get("/live/status")
+    def get_live_status(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        return svc.get_live_status()
+
     @app.get("/live/latest")
     def get_live_latest(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
         if svc.latest_live_snapshot is None:
-            return {"status": "no data", "snapshot": None}
-        return {"status": "ok", "snapshot": svc.latest_live_snapshot}
+            return {"status": "no data", "snapshot": None, "live_status": svc.get_live_status()}
+        return {
+            "status": "ok",
+            "snapshot": svc.latest_live_snapshot,
+            "live_status": svc.get_live_status(),
+        }
 
     @app.websocket("/ws/live")
     async def ws_live(websocket: WebSocket) -> None:
@@ -242,14 +347,22 @@ def create_app(
         try:
             snap = svc.latest_live_snapshot
             await websocket.send_json(
-                {"status": "ok" if snap else "no data", "snapshot": snap}
+                {
+                    "status": "ok" if snap else "no data",
+                    "snapshot": snap,
+                    "live_status": svc.get_live_status(),
+                }
             )
             while True:
                 msg = await websocket.receive_text()
                 if msg == "ping":
                     snap = svc.latest_live_snapshot
                     await websocket.send_json(
-                        {"status": "ok" if snap else "no data", "snapshot": snap}
+                        {
+                            "status": "ok" if snap else "no data",
+                            "snapshot": snap,
+                            "live_status": svc.get_live_status(),
+                        }
                     )
         except WebSocketDisconnect:
             return
@@ -265,6 +378,22 @@ def create_app(
             "stats": svc.repo.count_alert_stats(),
             "alerts": svc.repo.list_alerts(limit=limit),
         }
+
+    @app.get("/alerts/{alert_id}/reviews")
+    def list_alert_reviews(
+        alert_id: str, user: dict[str, Any] = Depends(get_current_user)
+    ) -> dict[str, Any]:
+        reviews = svc.repo.list_reviews(alert_id=alert_id)
+        if user.get("role") not in {"admin", "reviewer"}:
+            # Mask individual reviewer identities for read-only viewer role
+            reviews = [
+                {**r, "reviewer": "authorized_reviewer"} for r in reviews
+            ]
+        return {"alert_id": alert_id, "reviews": reviews}
+
+    @app.get("/environments")
+    def list_environments(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        return {"environments": svc.repo.list_environments()}
 
     @app.get("/analytics")
     def get_analytics(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
@@ -305,6 +434,8 @@ def create_app(
         return {
             "active_version": svc.active_model_version,
             "previous_version": svc.previous_model_version,
+            "model_status": svc.model_status,
+            "model_diagnostics": svc.model_diagnostics,
             "honesty_label": MODEL_VERIFICATION_LABEL,
             "models": svc.repo.list_model_versions(),
         }
@@ -317,6 +448,9 @@ def create_app(
             "verification": svc.ver_cfg.model_dump(),
             "alerts": svc.alert_cfg.model_dump(),
             "retention_days": svc.retention_days,
+            "person_response_timeout_seconds": svc.person_response_timeout_seconds,
+            "guardian_response_timeout_seconds": svc.guardian_response_timeout_seconds,
+            "notification_channel": svc.notifier.config.public_status(),
         }
         if user.get("role") == "admin":
             data["users"] = svc.repo.list_users()
@@ -383,6 +517,28 @@ def create_app(
             raise HTTPException(status_code=404, detail="Replay file not found.") from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/live/start")
+    def start_live(
+        req: LiveStartRequest,
+        user: dict[str, Any] = Depends(require_roles("admin", "reviewer")),
+    ) -> dict[str, Any]:
+        try:
+            return svc.start_live_monitoring(
+                port=req.port,
+                baud_rate=req.baud_rate,
+                actor=str(user["sub"]),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post("/live/stop")
+    def stop_live(
+        user: dict[str, Any] = Depends(require_roles("admin", "reviewer")),
+    ) -> dict[str, Any]:
+        return svc.stop_live_monitoring(actor=str(user["sub"]))
 
     # --- Admin-Only Endpoints ---
     @app.post("/datasets/upload")
@@ -469,40 +625,323 @@ def create_app(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    @app.post("/environments")
+    def save_environment(
+        req: EnvironmentRequest,
+        user: dict[str, Any] = Depends(require_roles("admin")),
+    ) -> dict[str, Any]:
+        try:
+            return svc.repo.upsert_environment(
+                environment_id=req.environment_id,
+                name=req.name,
+                description=req.description,
+                actor=str(user["sub"]),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.delete("/environments/{environment_id}")
+    def remove_environment(
+        environment_id: str,
+        user: dict[str, Any] = Depends(require_roles("admin")),
+    ) -> dict[str, Any]:
+        try:
+            deleted = svc.repo.delete_environment(environment_id, actor=str(user["sub"]))
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Room/environment not found.")
+        return {"deleted": True, "environment_id": environment_id}
+
     @app.post("/settings")
     def update_settings(
         req: SettingsUpdateRequest,
         user: dict[str, Any] = Depends(require_roles("admin")),
     ) -> dict[str, Any]:
-        if req.duplicate_suppression_seconds is not None:
-            svc.alert_cfg = svc.alert_cfg.model_copy(
-                update={"duplicate_suppression_seconds": req.duplicate_suppression_seconds}
-            )
-        if req.min_peak_change_rate is not None:
-            svc.ver_cfg = svc.ver_cfg.model_copy(
-                update={
-                    "stage1": svc.ver_cfg.stage1.model_copy(
-                        update={"min_peak_change_rate": req.min_peak_change_rate}
-                    )
-                }
-            )
-        if req.cooldown_seconds is not None:
-            svc.ver_cfg = svc.ver_cfg.model_copy(
-                update={
-                    "stage2": svc.ver_cfg.stage2.model_copy(
-                        update={"cooldown_seconds": req.cooldown_seconds}
-                    )
-                }
-            )
-        if req.retention_days is not None:
-            svc.retention_days = req.retention_days
-
+        svc.update_runtime_settings(
+            duplicate_suppression_seconds=req.duplicate_suppression_seconds,
+            min_peak_change_rate=req.min_peak_change_rate,
+            cooldown_seconds=req.cooldown_seconds,
+            retention_days=req.retention_days,
+            person_response_timeout_seconds=req.person_response_timeout_seconds,
+            guardian_response_timeout_seconds=req.guardian_response_timeout_seconds,
+            actor=str(user["sub"]),
+        )
         svc.repo.add_log(
             "settings_updated",
             actor=str(user["sub"]),
             details=req.model_dump(exclude_none=True),
         )
         return get_settings(user)
+
+    # --- Stages 5–7: Emergency Events, Person Confirmation, Guardians & Notifications ---
+    @app.get("/events")
+    def list_emergency_events(
+        limit: int = 100, user: dict[str, Any] = Depends(get_current_user)
+    ) -> dict[str, Any]:
+        svc.process_person_timeouts(actor="events_poll")
+        events = svc.emergency_repo.list_emergency_events(limit=limit)
+        return {
+            "events": events,
+            "notification_channel": svc.notifier.config.public_status(),
+            "person_response_timeout_seconds": svc.person_response_timeout_seconds,
+            "guardian_response_timeout_seconds": svc.guardian_response_timeout_seconds,
+        }
+
+    @app.get("/events/{event_id}")
+    def get_emergency_event_timeline(
+        event_id: str, user: dict[str, Any] = Depends(get_current_user)
+    ) -> dict[str, Any]:
+        svc.process_person_timeouts(actor="event_detail")
+        try:
+            return svc.emergency_repo.get_event_timeline(event_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Emergency event not found.") from exc
+
+    @app.post("/events/process-timeouts")
+    def trigger_person_timeouts(
+        user: dict[str, Any] = Depends(require_roles("admin", "reviewer")),
+    ) -> dict[str, Any]:
+        expired = svc.process_person_timeouts(actor=str(user["sub"]))
+        return {"expired_count": len(expired), "expired_events": expired}
+
+    @app.post("/events/{event_id}/person-response")
+    def submit_person_response(
+        event_id: str,
+        req: PersonResponseRequest,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        try:
+            return svc.submit_person_response(
+                event_id=event_id,
+                response=req.response,
+                actor=str(user["sub"]),
+                channel="dashboard_button",
+                notes=req.notes,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Emergency event not found.") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/events/{event_id}/notify")
+    def notify_guardians(
+        event_id: str,
+        req: NotifyEventRequest,
+        user: dict[str, Any] = Depends(require_roles("admin", "reviewer")),
+    ) -> dict[str, Any]:
+        try:
+            return svc.notify_guardians_for_event(
+                event_id, trigger_reason=req.trigger_reason, actor=str(user["sub"])
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Emergency event not found.") from exc
+
+    @app.post("/events/{event_id}/guardian-link")
+    def create_guardian_response_link(
+        event_id: str,
+        req: GuardianLinkRequest,
+        user: dict[str, Any] = Depends(require_roles("admin", "reviewer")),
+    ) -> dict[str, Any]:
+        try:
+            return svc.generate_guardian_link(
+                event_id=event_id, guardian_id=req.guardian_id, actor=str(user["sub"])
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/events/{event_id}/guardian-response")
+    def submit_guardian_response_auth(
+        event_id: str,
+        req: GuardianActionRequest,
+        user: dict[str, Any] = Depends(require_roles("admin", "reviewer")),
+    ) -> dict[str, Any]:
+        try:
+            return svc.emergency_repo.record_guardian_response(
+                event_id=event_id,
+                guardian_id=req.guardian_id,
+                guardian_label=(req.guardian_label or str(user["sub"])).strip(),
+                action=req.action,
+                person_contacted=req.person_contacted,
+                person_safety_verified=req.person_safety_verified,
+                assistance_still_required=req.assistance_still_required,
+                hospital_name=req.hospital_name,
+                hospital_address=req.hospital_address,
+                hospital_contact=req.hospital_contact,
+                hospital_location_note=req.hospital_location_note,
+                notes=req.notes,
+                actor=str(user["sub"]),
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Emergency event not found.") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    # --- Token-Authenticated Expiring Guardian Response Link Endpoints ---
+    @app.get("/guardian-response/{token}")
+    def view_guardian_link_event(token: str) -> dict[str, Any]:
+        try:
+            return svc.get_guardian_event_by_token(token)
+        except ValueError as exc:
+            raise HTTPException(status_code=401, detail=str(exc)) from exc
+
+    @app.post("/guardian-response/{token}")
+    def respond_via_guardian_link(token: str, req: GuardianActionRequest) -> dict[str, Any]:
+        try:
+            return svc.submit_guardian_response_by_token(
+                raw_token=token,
+                action=req.action,
+                person_contacted=req.person_contacted,
+                person_safety_verified=req.person_safety_verified,
+                assistance_still_required=req.assistance_still_required,
+                hospital_name=req.hospital_name,
+                hospital_address=req.hospital_address,
+                hospital_contact=req.hospital_contact,
+                hospital_location_note=req.hospital_location_note,
+                notes=req.notes,
+            )
+        except ValueError as exc:
+            msg = str(exc)
+            code = 401 if ("token" in msg.lower() or "link" in msg.lower()) else 400
+            raise HTTPException(status_code=code, detail=msg) from exc
+
+    # --- Guardian Registry & Associations (PII masked for viewer) ---
+    @app.get("/guardians")
+    def list_guardians(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        redact = user.get("role") not in {"admin", "reviewer"}
+        return {
+            "guardians": svc.emergency_repo.list_guardians(redact_pii=redact),
+            "notification_channel": svc.notifier.config.public_status(),
+        }
+
+    @app.post("/guardians")
+    def create_guardian(
+        req: GuardianCreateRequest,
+        user: dict[str, Any] = Depends(require_roles("admin")),
+    ) -> dict[str, Any]:
+        try:
+            return svc.emergency_repo.create_guardian(
+                full_name=req.full_name,
+                relationship=req.relationship,
+                email=req.email,
+                phone=req.phone,
+                preferred_channel=req.preferred_channel,
+                notify_on_possible_fall=req.notify_on_possible_fall,
+                notify_on_needs_help=req.notify_on_needs_help,
+                notify_on_unresponsive=req.notify_on_unresponsive,
+                notes=req.notes,
+                actor=str(user["sub"]),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/guardians/{guardian_id}")
+    def update_guardian(
+        guardian_id: str,
+        req: GuardianUpdateRequest,
+        user: dict[str, Any] = Depends(require_roles("admin")),
+    ) -> dict[str, Any]:
+        try:
+            return svc.emergency_repo.update_guardian(
+                guardian_id,
+                full_name=req.full_name,
+                relationship=req.relationship,
+                email=req.email,
+                phone=req.phone,
+                preferred_channel=req.preferred_channel,
+                notify_on_possible_fall=req.notify_on_possible_fall,
+                notify_on_needs_help=req.notify_on_needs_help,
+                notify_on_unresponsive=req.notify_on_unresponsive,
+                is_active=req.is_active,
+                notes=req.notes,
+                actor=str(user["sub"]),
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Guardian not found.") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/guardians/{guardian_id}/verify")
+    def verify_guardian(
+        guardian_id: str,
+        user: dict[str, Any] = Depends(require_roles("admin")),
+    ) -> dict[str, Any]:
+        try:
+            return svc.emergency_repo.mark_guardian_verified(guardian_id, actor=str(user["sub"]))
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Guardian not found.") from exc
+
+    @app.delete("/guardians/{guardian_id}")
+    def delete_guardian(
+        guardian_id: str,
+        user: dict[str, Any] = Depends(require_roles("admin")),
+    ) -> dict[str, Any]:
+        deleted = svc.emergency_repo.delete_guardian(guardian_id, actor=str(user["sub"]))
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Guardian not found.")
+        return {"deleted": True, "guardian_id": guardian_id}
+
+    @app.get("/guardian-assignments")
+    def list_guardian_assignments(
+        participant_id: Optional[str] = None,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        return {"assignments": svc.emergency_repo.list_assignments(participant_id=participant_id)}
+
+    @app.post("/guardian-assignments")
+    def assign_guardian(
+        req: GuardianAssignRequest,
+        user: dict[str, Any] = Depends(require_roles("admin")),
+    ) -> dict[str, Any]:
+        try:
+            return svc.emergency_repo.assign_guardian(
+                guardian_id=req.guardian_id,
+                participant_id=req.participant_id,
+                priority=req.priority,
+                actor=str(user["sub"]),
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Guardian not found.") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.delete("/guardian-assignments/{guardian_id}/{participant_id}")
+    def remove_guardian_assignment(
+        guardian_id: str,
+        participant_id: str,
+        user: dict[str, Any] = Depends(require_roles("admin")),
+    ) -> dict[str, Any]:
+        deleted = svc.emergency_repo.remove_assignment(
+            guardian_id, participant_id, actor=str(user["sub"])
+        )
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Assignment not found.")
+        return {"deleted": True, "guardian_id": guardian_id, "participant_id": participant_id}
+
+    @app.get("/notifications")
+    def list_notifications(
+        event_id: Optional[str] = None,
+        limit: int = 200,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        return {
+            "channel_status": svc.notifier.config.public_status(),
+            "notifications": svc.emergency_repo.list_notification_logs(
+                event_id=event_id, limit=limit
+            ),
+        }
+
+    @app.get("/notifications/status")
+    def notification_channel_status(
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        return svc.notifier.config.public_status()
+
+    @app.get("/database/migrations")
+    def list_migrations(
+        user: dict[str, Any] = Depends(require_roles("admin")),
+    ) -> dict[str, Any]:
+        return {"migrations": svc.emergency_repo.applied_migrations()}
 
     @app.post("/users")
     def create_user(

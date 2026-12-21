@@ -173,3 +173,22 @@ def render_alerts(client: WiFiSenseAPIClient, role: str) -> None:
                     "Viewer role is read-only; review actions are disabled.",
                     tone="blue",
                 )
+
+            st.divider()
+            st.markdown("**Review History & Notes**")
+            try:
+                rev_payload = client.alert_reviews(al["alert_id"])
+                reviews = rev_payload.get("reviews", [])
+            except Exception as exc:  # noqa: BLE001
+                reviews = []
+                handle_view_error(exc)
+            if not reviews:
+                st.caption("No human review notes recorded yet for this alert.")
+            else:
+                for rv in reviews:
+                    note_txt = rv.get("notes") or "(no notes)"
+                    st.markdown(
+                        f"- `{esc(rv['reviewed_at_utc'])}` — "
+                        f"**{esc(rv['previous_status'])} → {esc(rv['new_status'])}** "
+                        f"by `{esc(rv['reviewer'])}`: {esc(note_txt)}"
+                    )

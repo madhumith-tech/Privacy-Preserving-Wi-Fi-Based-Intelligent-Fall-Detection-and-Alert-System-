@@ -27,14 +27,102 @@ def render_live(client: WiFiSenseAPIClient, role: str) -> None:
         eyebrow="Signal Monitor",
         title="Live & Replay CSI Stream",
         subtitle=(
-            "Inspect raw vs preprocessed Wi-Fi subcarrier amplitudes, trigger offline replays "
-            "through the FastAPI pipeline, and review per-window verification decisions."
+            "Monitor real ESP32-S3 serial acquisition or inspect offline replays "
+            "through the FastAPI pipeline, clearly separated by provenance."
         ),
         badges=[
             ("AMPLITUDE ONLY", "purple"),
             ("PHASE PENDING", "amber"),
         ],
     )
+
+    # Live Hardware Acquisition Control (strictly REAL provenance)
+    try:
+        hw_st = client.hardware_status(probe=False)
+        live_st = client.live_status()
+    except Exception as exc:  # noqa: BLE001
+        hw_st = {"available_ports": [], "connected": False, "notes": []}
+        live_st = {"running": False, "state": "error", "quality_note": str(exc)}
+
+    with st.expander("Live ESP32-S3 Hardware Monitoring (REAL Stream)", expanded=bool(live_st.get("running"))):
+        h1, h2, h3, h4 = st.columns(4)
+        with h1:
+            render_kpi_card(
+                "Worker State",
+                str(live_st.get("state", "idle")).upper(),
+                str(live_st.get("quality_note") or ""),
+                tone="green" if live_st.get("connected") else ("amber" if live_st.get("running") else "lavender"),
+                compact=True,
+            )
+        with h2:
+            render_kpi_card(
+                "Frames Received",
+                live_st.get("frames_received", 0),
+                f"Invalid: {live_st.get('invalid_frames', 0)}",
+                tone="blue",
+                compact=True,
+            )
+        with h3:
+            rate_val = live_st.get("recent_packet_rate_hz")
+            render_kpi_card(
+                "Packet Rate",
+                f"{rate_val} Hz" if rate_val else "PENDING",
+                "Measured live rate",
+                tone="purple",
+                compact=True,
+            )
+        with h4:
+            ports_list = hw_st.get("available_ports") or []
+            render_kpi_card(
+                "Detected COM Ports",
+                ", ".join(ports_list) if ports_list else "None",
+                f"Configured: {hw_st.get('configured_port') or 'unset'}",
+                tone="green" if ports_list else "amber",
+                compact=True,
+            )
+
+        if live_st.get("last_error"):
+            render_callout("Hardware Error", str(live_st["last_error"]), tone="pink")
+        for n in hw_st.get("notes") or []:
+            st.caption(f"• {n}")
+
+        if role in {"admin", "reviewer"}:
+            lc1, lc2, lc3 = st.columns([2, 1, 1])
+            with lc1:
+                default_port = hw_st.get("configured_port") or (ports_list[0] if ports_list else "")
+                port_input = st.text_input(
+                    "ESP32-S3 Serial Port (e.g., COM4)",
+                    value=str(default_port),
+                    key="live_serial_port",
+                )
+            with lc2:
+                st.write("")
+                st.write("")
+                if not live_st.get("running"):
+                    if st.button("Start Live Monitoring", type="primary", key="btn_start_live"):
+                        try:
+                            client.start_live(port=port_input or None)
+                            st.rerun()
+                        except Exception as exc:  # noqa: BLE001
+                            handle_view_error(exc)
+                else:
+                    if st.button("Stop Live Monitoring", key="btn_stop_live"):
+                        try:
+                            client.stop_live()
+                            st.rerun()
+                        except Exception as exc:  # noqa: BLE001
+                            handle_view_error(exc)
+            with lc3:
+                st.write("")
+                st.write("")
+                if st.button("Probe Hardware", key="btn_probe_hw"):
+                    try:
+                        probed = client.hardware_status(probe=True)
+                        st.json(probed)
+                    except Exception as exc:  # noqa: BLE001
+                        handle_view_error(exc)
+        else:
+            st.caption("Viewer role is read-only; ask a reviewer or admin to start/stop live acquisition.")
 
     if role in {"admin", "reviewer"}:
         with st.expander("Run Offline Replay Through FastAPI Pipeline", expanded=True):

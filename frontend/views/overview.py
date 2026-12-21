@@ -88,13 +88,20 @@ def render_overview(client: WiFiSenseAPIClient, role: str) -> None:
         )
 
     # Model honesty & Stage 1 rule card
+    model_status = str(ov.get("model_status") or model.get("status") or "unavailable")
+    model_status_note = (
+        "Trained weights present and active."
+        if model_status == "active"
+        else "Model weights missing or not registered — running signal_only fallback."
+    )
     render_callout(
         "Active Model Validation Status",
         "",
         tone="purple",
         body_html=(
-            f"<strong>Model (<code>{esc(model['version'])}</code>):</strong> "
+            f"<strong>Model (<code>{esc(model['version'])}</code> — {esc(model_status.upper())}):</strong> "
             f"{esc(model['honesty_label'])}<br/>"
+            f"<strong>Availability:</strong> {esc(model_status_note)}<br/>"
             f"<strong>Stage 1 Rule Note:</strong> <code>{esc(ov['stage1_rule'])}</code> — "
             f"{esc(ov['stage1_rule_note'])}"
         ),
