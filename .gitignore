@@ -9,6 +9,7 @@ __pycache__/
 # Environment & Secrets
 .env
 .streamlit/secrets.toml
+wifisense_demo_credentials.local.txt
 
 # Local Databases & Logs
 *.db

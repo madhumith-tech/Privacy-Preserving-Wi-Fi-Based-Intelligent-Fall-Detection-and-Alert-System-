@@ -376,3 +376,46 @@ def test_streamlit_entrypoint_starts_localhost_fastapi_and_communicates_over_htt
     finally:
         streamlit_app.ensure_backend_running.clear()
 
+
+def test_make_demo_secrets_script_generates_distinct_keys_and_prints_nothing(
+    tmp_path: Path, capsys
+) -> None:
+    import pytest
+
+    from scripts.make_demo_secrets import build_demo_secrets, main as make_main, write_credentials_file
+
+    example_keys = set(tomllib.loads(Path(".streamlit/secrets.toml.example").read_text(encoding="utf-8")).keys())
+    toml_text, creds = build_demo_secrets()
+    parsed = tomllib.loads(toml_text)
+
+    assert set(parsed.keys()) == example_keys
+    assert parsed["WIFISENSE_DEMO_MODE"] == "true"
+    assert len(parsed["WIFISENSE_SECRET_KEY"]) == 64
+    assert len(parsed["WIFISENSE_TOTP_ENCRYPTION_KEY"]) == 64
+    assert parsed["WIFISENSE_SECRET_KEY"] != parsed["WIFISENSE_TOTP_ENCRYPTION_KEY"]
+    assert creds["viewer_password"] != creds["reviewer_password"]
+    assert len(creds["viewer_password"]) >= 20
+    assert len(creds["reviewer_password"]) >= 20
+
+    # Must refuse writing credentials inside the repository
+    with pytest.raises(ValueError, match="repository"):
+        write_credentials_file(creds, Path("should_not_write_inside_repo.txt"))
+
+    cred_out = tmp_path / "wifisense_demo_credentials.local.txt"
+    rc = make_main(["--credentials-file", str(cred_out), "--no-clipboard"])
+    assert rc == 0
+    assert cred_out.exists()
+    text = cred_out.read_text(encoding="utf-8")
+    assert "viewer_user: demo_viewer" in text
+    assert "reviewer_user: demo_reviewer" in text
+    assert "WIFISENSE_SECRET_KEY" not in text
+
+    out = capsys.readouterr()
+    combined = out.out + out.err
+    # Ensure no passwords/keys ever hit stdout/stderr
+    assert "demo_viewer" not in combined or "viewer_password" not in combined
+    assert parsed["WIFISENSE_SECRET_KEY"] not in combined
+    assert creds["viewer_password"] not in combined
+    assert creds["reviewer_password"] not in combined
+
+
