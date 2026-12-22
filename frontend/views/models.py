@@ -34,6 +34,7 @@ def render_models(client: WiFiSenseAPIClient, role: str) -> None:
         "active": ("MODEL ACTIVE", "green"),
         "available": ("REGISTERED (INACTIVE)", "blue"),
         "training_required": ("TRAINING REQUIRED", "amber"),
+        "signal_only_demo": ("SIGNAL-ONLY DEMO", "blue"),
         "unavailable": ("MODEL UNAVAILABLE", "pink"),
     }
     st_label, st_tone = status_label_map.get(model_status, (model_status.upper(), "neutral"))
@@ -54,7 +55,15 @@ def render_models(client: WiFiSenseAPIClient, role: str) -> None:
 
     render_callout("Model Validation Honesty Label", str(data["honesty_label"]), tone="amber")
 
-    if model_status == "training_required":
+    if model_status == "signal_only_demo":
+        render_callout(
+            "Signal-Only Demo Mode Active",
+            "Trained model bundles and datasets are intentionally excluded from this Streamlit Community Cloud "
+            "demo branch. The pipeline operates strictly in signal_only mode using simulated replay streams, "
+            "and model switching is disabled.",
+            tone="blue",
+        )
+    elif model_status == "training_required":
         render_callout(
             "Model Training Required — Weights Not Present on Disk",
             "Metadata manifests exist under trained_models/, but serialized .joblib model files are "

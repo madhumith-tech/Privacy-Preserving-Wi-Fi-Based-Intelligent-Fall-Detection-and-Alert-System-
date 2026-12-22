@@ -15,6 +15,7 @@ from typing import Any, Optional
 import numpy as np
 import yaml
 
+from backend.api.security import is_demo_mode
 from backend.acquisition.recorder import AcquisitionSessionRunner
 from backend.alerts.manager import AlertManager, ReviewStatus
 from backend.alerts.notifier import (
@@ -54,6 +55,7 @@ from scripts.check_hardware import check_hardware_capabilities, list_serial_port
 MAX_UI_FILE_BYTES = 20 * 1024 * 1024  # 20 MB housekeeping limit
 MODEL_VERIFICATION_LABEL = "Pipeline verification model, not validated for fall detection"
 CLASSIFIER_RULE_UNTESTED_NOTE = "classifier-assisted rule untested on real falls"
+DEMO_BANNER_TEXT = "Demo build: simulated data only. Not a medical or emergency device."
 
 
 @dataclass
@@ -110,7 +112,9 @@ class PipelineService:
         datasets_dir: str | Path = "datasets",
         evaluation_dir: str | Path = "evaluation",
         notifier: Optional[SMTPNotifier] = None,
+        demo_mode: Optional[bool] = None,
     ) -> None:
+        self.demo_mode: bool = is_demo_mode() if demo_mode is None else bool(demo_mode)
         self.config_path = Path(config_path)
         self.models_dir = Path(models_dir)
         self.datasets_dir = Path(datasets_dir)
@@ -118,7 +122,11 @@ class PipelineService:
         self.repo = DatabaseRepository(db_path)
         self.emergency_repo = EmergencyRepository(db_path)
         self.loc_repo = LocationHospitalRepository(db_path)
-        self.notifier = notifier or SMTPNotifier(SMTPConfig.from_env())
+        self.notifier = (
+            SMTPNotifier(SMTPConfig(enabled=False))
+            if self.demo_mode
+            else (notifier or SMTPNotifier(SMTPConfig.from_env()))
+        )
 
         self.pre_cfg = PreprocessingConfig.from_yaml(self.config_path)
         self.feat_cfg = FeatureConfig.from_yaml(self.config_path)
@@ -126,12 +134,15 @@ class PipelineService:
         self.alert_cfg = AlertConfig.from_yaml(self.config_path)
         raw_cfg = yaml.safe_load(self.config_path.read_text(encoding="utf-8")) or {}
         self.hw_cfg: dict[str, Any] = dict(raw_cfg.get("hardware", {}))
-        env_serial = os.environ.get("WIFISENSE_SERIAL_PORT", "").strip()
-        if env_serial:
-            self.hw_cfg["serial_port"] = env_serial
-        env_baud = os.environ.get("WIFISENSE_SERIAL_BAUD", "").strip()
-        if env_baud.isdigit():
-            self.hw_cfg["baud_rate"] = int(env_baud)
+        if self.demo_mode:
+            self.hw_cfg["serial_port"] = None
+        else:
+            env_serial = os.environ.get("WIFISENSE_SERIAL_PORT", "").strip()
+            if env_serial:
+                self.hw_cfg["serial_port"] = env_serial
+            env_baud = os.environ.get("WIFISENSE_SERIAL_BAUD", "").strip()
+            if env_baud.isdigit():
+                self.hw_cfg["baud_rate"] = int(env_baud)
         self.retention_days: int = int(os.environ.get("WIFISENSE_RETENTION_DAYS", "30"))
         self.person_response_timeout_seconds: float = float(
             os.environ.get("WIFISENSE_PERSON_RESPONSE_TIMEOUT_SECONDS", "60")
@@ -146,21 +157,32 @@ class PipelineService:
             "WIFISENSE_PUBLIC_DASHBOARD_URL", "http://127.0.0.1:8501"
         ).rstrip("/")
         self.location_stale_seconds: float = default_stale_threshold_seconds()
-        self.location_notify_include_coords: bool = os.environ.get(
-            "WIFISENSE_LOCATION_NOTIFY_INCLUDE_COORDS", "false"
-        ).strip().lower() in {"1", "true", "yes"}
+        self.location_notify_include_coords: bool = (
+            False
+            if self.demo_mode
+            else os.environ.get("WIFISENSE_LOCATION_NOTIFY_INCLUDE_COORDS", "false")
+            .strip()
+            .lower()
+            in {"1", "true", "yes"}
+        )
         self.location_notify_precision_decimals: int = max(
             0, min(4, int(os.environ.get("WIFISENSE_LOCATION_NOTIFY_PRECISION_DECIMALS", "2")))
         )
-        self.osm_lookup_enabled: bool = osm_lookup_enabled()
-        self.osm_lookup_consent_recorded: bool = os.environ.get(
-            "WIFISENSE_OSM_LOOKUP_CONSENT_RECORDED", "false"
-        ).strip().lower() in {"1", "true", "yes"}
+        self.osm_lookup_enabled: bool = False if self.demo_mode else osm_lookup_enabled()
+        self.osm_lookup_consent_recorded: bool = (
+            False
+            if self.demo_mode
+            else os.environ.get("WIFISENSE_OSM_LOOKUP_CONSENT_RECORDED", "false")
+            .strip()
+            .lower()
+            in {"1", "true", "yes"}
+        )
         self.osm_coord_precision: int = max(
             0, min(4, int(os.environ.get("WIFISENSE_OVERPASS_COORD_PRECISION", "2")))
         )
         self.settings_path: Path = self.datasets_dir / "runtime_settings.json"
-        self._load_persisted_settings()
+        if not self.demo_mode:
+            self._load_persisted_settings()
 
         self.active_model: Optional[TrainedBaselineModel] = None
         self.active_model_version: str = "none"
@@ -179,7 +201,91 @@ class PipelineService:
         )
 
         self._bootstrap_reference_data()
-        self._bootstrap_admin_from_env()
+        if self.demo_mode:
+            self._bootstrap_demo_data()
+        else:
+            self._bootstrap_admin_from_env()
+
+    def _bootstrap_demo_data(self) -> None:
+        """Re-seed temp DB cleanly on start with demo viewer/reviewer accounts & fictional entities only."""
+        viewer_user = os.environ.get("WIFISENSE_DEMO_VIEWER_USER", "demo_viewer").strip() or "demo_viewer"
+        viewer_pw = os.environ.get("WIFISENSE_DEMO_VIEWER_PASSWORD", "").strip()
+        reviewer_user = os.environ.get("WIFISENSE_DEMO_REVIEWER_USER", "demo_reviewer").strip() or "demo_reviewer"
+        reviewer_pw = os.environ.get("WIFISENSE_DEMO_REVIEWER_PASSWORD", "").strip()
+
+        for label, pw in (("WIFISENSE_DEMO_VIEWER_PASSWORD", viewer_pw), ("WIFISENSE_DEMO_REVIEWER_PASSWORD", reviewer_pw)):
+            if not pw or "CHANGE_ME" in pw.upper() or len(pw) < 8:
+                raise RuntimeError(
+                    f"Refusing to start in WIFISENSE_DEMO_MODE=true: {label} is required "
+                    "(>= 8 chars, no 'CHANGE_ME' placeholder)."
+                )
+        if viewer_user == reviewer_user:
+            raise RuntimeError("Demo viewer and reviewer usernames must be distinct.")
+
+        # Wipe dynamic tables cleanly so re-seed on restart starts deterministic in temp DB
+        with self.repo._connect() as conn:  # noqa: SLF001
+            for tbl in (
+                "reviews",
+                "alerts",
+                "notification_logs",
+                "guardian_response_tokens",
+                "guardian_responses",
+                "person_response_history",
+                "emergency_events",
+                "guardian_assignments",
+                "guardians",
+                "location_access_logs",
+                "location_records",
+                "hospital_directory",
+                "verifications",
+                "predictions",
+                "labels",
+                "sessions",
+                "user_2fa_recovery_codes",
+                "user_2fa",
+                "users",
+                "logs",
+            ):
+                conn.execute(f"DELETE FROM {tbl}")  # noqa: S608
+            conn.commit()
+
+        self.repo.create_user(viewer_user, viewer_pw, role="viewer", actor="demo_seed")
+        self.repo.create_user(reviewer_user, reviewer_pw, role="reviewer", actor="demo_seed")
+        self.repo.upsert_environment(
+            "demo_room_01",
+            "Demo Living Room (Simulated)",
+            "Fictional placeholder room for public demo only.",
+            actor="demo_seed",
+        )
+        self.repo.ensure_participant(
+            "DEMO_RESIDENT_01",
+            consent_recorded=False,
+        )
+        g = self.emergency_repo.create_guardian(
+            full_name="Demo Guardian (Fictional Placeholder)",
+            relationship="Demo Caregiver",
+            email=None,
+            phone=None,
+            preferred_channel="none",
+            notify_on_possible_fall=False,
+            notify_on_needs_help=False,
+            notify_on_unresponsive=False,
+            notes="Fictional demo contact; external notifications disabled in demo mode.",
+            actor="demo_seed",
+        )
+        self.emergency_repo.assign_guardian(
+            guardian_id=g["guardian_id"],
+            participant_id="DEMO_RESIDENT_01",
+            priority=1,
+            actor="demo_seed",
+        )
+        # Seed one deterministic SIMULATED stream so demo opens ready with a replay alert to inspect
+        self.replay_simulated_demo(seed=101, duration_seconds=35.0, actor="demo_seed")
+        self.repo.add_log(
+            "demo_mode_seeded",
+            actor="system",
+            details={"viewer_user": viewer_user, "reviewer_user": reviewer_user},
+        )
 
     def _bootstrap_admin_from_env(self) -> None:
         """Create first-run admin from environment variables when users table is empty."""
@@ -357,6 +463,22 @@ class PipelineService:
 
     def discover_and_register_models(self) -> None:
         """Scan trained_models/ for manifest-verified bundles and record honest diagnostics."""
+        if self.demo_mode:
+            self.active_model = None
+            self.active_model_version = "none"
+            self.model_status = "signal_only_demo"
+            self.model_diagnostics = [
+                {
+                    "version": "demo-signal-only",
+                    "status": "signal_only_demo",
+                    "missing_files": [],
+                    "reason": (
+                        "Running in signal-only demo mode: trained model bundles and real "
+                        "datasets are omitted from this public demo build."
+                    ),
+                }
+            ]
+            return
         self.model_diagnostics = []
         if not self.models_dir.exists():
             self.model_status = "training_required"
@@ -475,6 +597,25 @@ class PipelineService:
 
     def get_hardware_status(self, probe_stream: bool = False) -> dict[str, Any]:
         """Inspect serial ports safely without blocking on arbitrary non-ESP32 ports."""
+        if self.demo_mode:
+            return {
+                "board": self.hw_cfg.get("board", "ESP32-S3-DevKitC-1"),
+                "configured_port": None,
+                "available_ports": [],
+                "port": None,
+                "connected": False,
+                "csi_available": "DEMO DISABLED",
+                "packet_rate_hz": None,
+                "packet_rate_status": "DEMO DISABLED (SIMULATED ONLY)",
+                "subcarrier_count": None,
+                "subcarrier_status": "DEMO SIGNAL-ONLY",
+                "phase_available": "DISABLED",
+                "aoa_supported": False,
+                "baud_rate": int(self.hw_cfg.get("baud_rate", 921600)),
+                "notes": [
+                    "Public demo mode uses SIMULATED CSI streams only; live hardware serial ports are disabled."
+                ],
+            }
         live_st = self.live_worker.status()
         configured_port = (self.hw_cfg.get("serial_port") or "").strip() or None
         baud_rate = int(self.hw_cfg.get("baud_rate", 921600))
@@ -1169,8 +1310,8 @@ class PipelineService:
         if ev is None:
             raise KeyError(f"Emergency event not found: {event_id}")
 
-        # Hard guarantee: SIMULATED / PUBLIC DATASET replay alerts NEVER send real notifications!
-        if ev["is_replay"] or ev["source_type"] != DataSourceType.REAL.value:
+        # Hard guarantee: demo mode AND SIMULATED/PUBLIC replays NEVER send external notifications!
+        if self.demo_mode or ev["is_replay"] or ev["source_type"] != DataSourceType.REAL.value:
             row, _ = self.emergency_repo.create_notification_log(
                 idempotency_key=f"{event_id}:replay_blocked:{trigger_reason}",
                 event_id=event_id,
@@ -1483,8 +1624,15 @@ class PipelineService:
 
         return {
             "system_status": "running",
-            "mode": "live_serial" if (hw_dict["connected"] or live_st["running"]) else "offline_replay",
-            "disclaimer": "Research prototype only. Suspected falls require human check. Not a medical or emergency device.",
+            "demo_mode": self.demo_mode,
+            "demo_banner": DEMO_BANNER_TEXT if self.demo_mode else None,
+            "signal_only_mode": self.active_model is None,
+            "mode": "demo_simulated" if self.demo_mode else ("live_serial" if (hw_dict["connected"] or live_st["running"]) else "offline_replay"),
+            "disclaimer": (
+                DEMO_BANNER_TEXT
+                if self.demo_mode
+                else "Research prototype only. Suspected falls require human check. Not a medical or emergency device."
+            ),
             "receiver": hw_dict,
             "live_status": live_st,
             "active_model": {
@@ -1624,8 +1772,7 @@ class PipelineService:
             seed=seed, duration_seconds=duration_seconds, sample_rate_hz=self.pre_cfg.target_rate_hz
         )
         sess_id = f"sim_replay_{uuid.uuid4().hex[:8]}"
-        runner = AcquisitionSessionRunner(storage_dir=self.datasets_dir / "recordings")
-        # Persist simulated frames cleanly as a recording artifact
+        # Persist simulated frames cleanly inside datasets_dir (temp dir in demo mode)
         out_path = self.datasets_dir / "recordings" / f"{sess_id}.jsonl"
         out_path.parent.mkdir(parents=True, exist_ok=True)
         with out_path.open("w", encoding="utf-8") as fh:
@@ -1637,8 +1784,8 @@ class PipelineService:
             source_type=DataSourceType.SIMULATED,
             source_name="continuous_ablation_sim",
             device_id="sim_rx_01",
-            participant_id="P_SIM_01",
-            environment_id="sim_room_01",
+            participant_id="DEMO_RESIDENT_01" if self.demo_mode else "P_SIM_01",
+            environment_id="demo_room_01" if self.demo_mode else "sim_room_01",
             data_path=str(out_path),
             actor=actor,
         )

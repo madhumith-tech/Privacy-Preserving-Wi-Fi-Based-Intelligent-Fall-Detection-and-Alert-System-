@@ -123,11 +123,19 @@ def _next_required_action(ev: dict[str, Any]) -> str:
 
 def render_simple_alerts(client: WiFiSenseAPIClient, role: str) -> None:
     """Render plain-language Alerts, 'Are you okay?' countdown, and guardian/review actions."""
+    demo_mode = bool(st.session_state.get("ws_demo_mode"))
+    signal_only = bool(st.session_state.get("ws_signal_only_mode"))
     try:
         ev_payload = client.events(limit=40)
         notif_payload = client.notifications()
         guardians_payload = client.guardians()
-        hosp_payload = client.hospitals()
+        if demo_mode:
+            hospitals = []
+        else:
+            try:
+                hospitals = client.hospitals().get("hospitals", [])
+            except Exception:  # noqa: BLE001
+                hospitals = []
     except Exception as exc:  # noqa: BLE001
         handle_view_error(exc)
         return
@@ -136,7 +144,6 @@ def render_simple_alerts(client: WiFiSenseAPIClient, role: str) -> None:
     notifications = notif_payload.get("notifications", [])
     notif_cfg = ev_payload.get("notification_channel") or {}
     guardians = guardians_payload.get("guardians", [])
-    hospitals = hosp_payload.get("hospitals", [])
 
     render_page_hero(
         eyebrow="Simple Caregiver View",
@@ -154,7 +161,8 @@ def render_simple_alerts(client: WiFiSenseAPIClient, role: str) -> None:
     render_callout(
         "Important Notice",
         "This research prototype is NOT a certified medical or emergency service. "
-        "It cannot tell if anyone is injured and never contacts emergency services on its own.",
+        "It cannot tell if anyone is injured and never contacts emergency services on its own."
+        + (" Running in signal-only demo mode on simulated patterns." if (demo_mode or signal_only) else ""),
         tone="amber",
     )
 

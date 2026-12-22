@@ -86,7 +86,9 @@ def render_live(client: WiFiSenseAPIClient, role: str) -> None:
         for n in hw_st.get("notes") or []:
             st.caption(f"• {n}")
 
-        if role in {"admin", "reviewer"}:
+        if st.session_state.get("ws_demo_mode"):
+            st.caption("Demo mode: live ESP32-S3 serial hardware is disabled; use Simulated Replay below.")
+        elif role in {"admin", "reviewer"}:
             lc1, lc2, lc3 = st.columns([2, 1, 1])
             with lc1:
                 default_port = hw_st.get("configured_port") or (ports_list[0] if ports_list else "")
@@ -149,31 +151,37 @@ def render_live(client: WiFiSenseAPIClient, role: str) -> None:
                         handle_view_error(exc)
             with c2:
                 st.markdown("**Saved File Playback (<= 20 MB)**")
-                try:
-                    ds = client.datasets()
-                    eligible = [f["path"] for f in ds["files"] if not f["exceeds_20mb_limit"]]
-                except Exception as exc:  # noqa: BLE001
-                    eligible = []
-                    handle_view_error(exc)
-                if eligible:
-                    chosen = st.selectbox("Saved file replay (<= 20 MB)", eligible)
-                    src_opt = st.selectbox("Source label", ["PUBLIC DATASET", "SIMULATED", "REAL"])
-                    if st.button("Replay Selected File"):
-                        try:
-                            with st.spinner("Replaying file through FastAPI pipeline..."):
-                                snap = client.trigger_file_replay(chosen, source_type=src_opt)
-                            render_callout(
-                                "File Replay Completed",
-                                f"Replayed session {snap['session_id']}.",
-                                tone="green",
-                            )
-                        except Exception as exc:  # noqa: BLE001
-                            handle_view_error(exc)
-                else:
+                if st.session_state.get("ws_demo_mode"):
                     render_empty_state(
-                        "no data",
-                        "No eligible <= 20 MB replay files found in datasets/.",
+                        "Disabled in Demo Mode",
+                        "Saved file playback is disabled in public demo mode. Use Simulated Fall-Like Stream on the left.",
                     )
+                else:
+                    try:
+                        ds = client.datasets()
+                        eligible = [f["path"] for f in ds["files"] if not f["exceeds_20mb_limit"]]
+                    except Exception as exc:  # noqa: BLE001
+                        eligible = []
+                        handle_view_error(exc)
+                    if eligible:
+                        chosen = st.selectbox("Saved file replay (<= 20 MB)", eligible)
+                        src_opt = st.selectbox("Source label", ["PUBLIC DATASET", "SIMULATED", "REAL"])
+                        if st.button("Replay Selected File"):
+                            try:
+                                with st.spinner("Replaying file through FastAPI pipeline..."):
+                                    snap = client.trigger_file_replay(chosen, source_type=src_opt)
+                                render_callout(
+                                    "File Replay Completed",
+                                    f"Replayed session {snap['session_id']}.",
+                                    tone="green",
+                                )
+                            except Exception as exc:  # noqa: BLE001
+                                handle_view_error(exc)
+                    else:
+                        render_empty_state(
+                            "no data",
+                            "No eligible <= 20 MB replay files found in datasets/.",
+                        )
     else:
         render_callout(
             "Read-Only Role",

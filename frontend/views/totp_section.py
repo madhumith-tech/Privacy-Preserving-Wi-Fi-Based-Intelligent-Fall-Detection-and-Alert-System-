@@ -17,6 +17,13 @@ def render_totp_account_section(
 ) -> None:
     """Render shared TOTP 2FA setup, recovery code generation, and disable controls."""
     render_section_header(heading, subtitle)
+    if st.session_state.get("ws_demo_mode"):
+        render_callout(
+            "2FA Setup Disabled in Demo Mode",
+            "Two-factor authentication enrollment and recovery code actions are disabled in public demo mode.",
+            tone="amber",
+        )
+        return
     try:
         tfa = client.totp_status()
     except Exception as exc:  # noqa: BLE001

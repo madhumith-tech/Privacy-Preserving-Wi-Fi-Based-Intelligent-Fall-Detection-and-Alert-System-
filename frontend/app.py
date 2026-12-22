@@ -44,12 +44,19 @@ from frontend.views.simple_settings import render_simple_settings
 from frontend.views.users_guardians import render_users_and_guardians
 
 API_URL = os.environ.get("WIFISENSE_API_URL", "http://127.0.0.1:8000")
+DEMO_BANNER = "Demo build: simulated data only. Not a medical or emergency device."
+_PAGE_CONFIGURED = False
 
-st.set_page_config(
-    page_title="Wi-FiSense Research Prototype",
-    layout="wide",
-    initial_sidebar_state="expanded",
-)
+
+def _ensure_page_config() -> None:
+    global _PAGE_CONFIGURED  # noqa: PLW0603
+    if not _PAGE_CONFIGURED:
+        st.set_page_config(
+            page_title="Wi-FiSense Research Prototype",
+            layout="wide",
+            initial_sidebar_state="expanded",
+        )
+        _PAGE_CONFIGURED = True
 
 
 def _render_advanced_alerts_and_reviews(client: WiFiSenseAPIClient, role: str) -> None:
@@ -113,7 +120,18 @@ def _render_backend_unreachable(exc: Exception) -> None:
         render_footer()
 
 
-def _render_sign_in(probe: WiFiSenseAPIClient) -> None:
+def _render_demo_banner(demo_mode: bool, signal_only_mode: bool = False) -> None:
+    if not demo_mode:
+        return
+    signal_note = (
+        " Running in signal-only mode (trained model weights and real datasets are not included)."
+        if signal_only_mode
+        else ""
+    )
+    render_callout("Public Demo Mode", f"{DEMO_BANNER}{signal_note}", tone="amber")
+
+
+def _render_sign_in(probe: WiFiSenseAPIClient, *, demo_mode: bool = False) -> None:
     _, center, _ = st.columns([1, 1.25, 1])
     with center:
         st.markdown(
@@ -128,9 +146,12 @@ def _render_sign_in(probe: WiFiSenseAPIClient) -> None:
         with st.form("login_form"):
             uname = st.text_input("Username", placeholder="Enter your username")
             pw = st.text_input("Password", type="password", placeholder="Enter your password")
-            with st.expander("Have Two-Factor Authentication (2FA) enabled?", expanded=bool(st.session_state.get("login_needs_2fa"))):
-                otp_code = st.text_input("6-digit Authenticator Code (optional)", max_chars=8)
-                rec_code = st.text_input("Or single-use Recovery Code (optional)", max_chars=16)
+            otp_code = ""
+            rec_code = ""
+            if not demo_mode:
+                with st.expander("Have Two-Factor Authentication (2FA) enabled?", expanded=bool(st.session_state.get("login_needs_2fa"))):
+                    otp_code = st.text_input("6-digit Authenticator Code (optional)", max_chars=8)
+                    rec_code = st.text_input("Or single-use Recovery Code (optional)", max_chars=16)
             submitted = st.form_submit_button("Sign In", type="primary", width="stretch")
             if submitted:
                 try:
@@ -150,32 +171,43 @@ def _render_sign_in(probe: WiFiSenseAPIClient) -> None:
                         st.session_state["login_needs_2fa"] = True
                     render_callout("Sign-In Failed", msg, tone="pink")
         st.markdown("<div style='height:0.65rem;'></div>", unsafe_allow_html=True)
-        render_callout(
-            "Local Research Prototype",
-            "What this does: Watches room movement using Wi-Fi signals without cameras or microphones. "
-            "Authorized sign-in is required.",
-            tone="blue",
+        info_msg = (
+            "Public Demo Access: Sign in with your configured viewer or reviewer demo account. "
+            "Admin accounts, live hardware, file uploads, and external calls are disabled."
+            if demo_mode
+            else "What this does: Watches room movement using Wi-Fi signals without cameras or microphones. Authorized sign-in is required."
         )
+        render_callout("Public Demo Access" if demo_mode else "Local Research Prototype", info_msg, tone="blue")
     render_footer()
 
 
 def main() -> None:
+    _ensure_page_config()
     inject_theme()
     render_sidebar_brand()
 
     probe = _api()
     try:
-        probe.health()
+        health = probe.health()
     except Exception as exc:  # noqa: BLE001
         _render_backend_unreachable(exc)
         return
+
+    demo_mode = bool(health.get("demo_mode"))
+    signal_only_mode = bool(health.get("signal_only_mode"))
+    st.session_state["ws_demo_mode"] = demo_mode
+    st.session_state["ws_signal_only_mode"] = signal_only_mode
+    _render_demo_banner(demo_mode, signal_only_mode=signal_only_mode)
 
     # Standalone mobile-friendly Guardian Emergency Response Link (token-authenticated)
     guardian_tok = st.query_params.get("guardian_token", "")
     if isinstance(guardian_tok, list):
         guardian_tok = guardian_tok[0] if guardian_tok else ""
     if guardian_tok:
-        render_token_guardian_panel(probe, str(guardian_tok))
+        if demo_mode:
+            render_callout("Disabled in Demo Mode", "External guardian links are disabled in demo mode.", tone="amber")
+        else:
+            render_token_guardian_panel(probe, str(guardian_tok))
         render_footer()
         return
 
@@ -184,7 +216,7 @@ def main() -> None:
         st.session_state["auth_user"] = None
 
     if not st.session_state["auth_token"]:
-        _render_sign_in(probe)
+        _render_sign_in(probe, demo_mode=demo_mode)
         return
 
     user = st.session_state["auth_user"]

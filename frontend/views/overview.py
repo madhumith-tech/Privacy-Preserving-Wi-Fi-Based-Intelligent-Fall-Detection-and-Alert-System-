@@ -89,11 +89,20 @@ def render_overview(client: WiFiSenseAPIClient, role: str) -> None:
 
     # Model honesty & Stage 1 rule card
     model_status = str(ov.get("model_status") or model.get("status") or "unavailable")
+    demo_mode = bool(ov.get("demo_mode"))
+    signal_only = bool(ov.get("signal_only_mode") or model_status != "active")
     model_status_note = (
         "Trained weights present and active."
         if model_status == "active"
-        else "Model weights missing or not registered — running signal_only fallback."
+        else "Signal-only mode active (model weights absent on disk — running signal_only rules)."
     )
+    if demo_mode:
+        render_callout(
+            "Signal-Only Demo Status",
+            "Public demo runs strictly in signal_only mode on SIMULATED data. "
+            "Model weights and real datasets are omitted.",
+            tone="blue",
+        )
     render_callout(
         "Active Model Validation Status",
         "",

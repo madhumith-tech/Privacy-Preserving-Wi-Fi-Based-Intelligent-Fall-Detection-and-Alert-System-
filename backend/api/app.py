@@ -5,6 +5,7 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 import os
 from pathlib import Path
+import tempfile
 from typing import Any, Optional
 
 from dotenv import load_dotenv
@@ -18,12 +19,14 @@ from backend.api.security import (
     LoginRateLimiter,
     TokenManager,
     get_current_user,
+    is_demo_mode,
     require_roles,
     resolve_secret_key,
     resolve_totp_encryption_key,
     resolve_totp_previous_encryption_key,
 )
 from backend.api.service import (
+    DEMO_BANNER_TEXT,
     MAX_UI_FILE_BYTES,
     MODEL_VERIFICATION_LABEL,
     PipelineService,
@@ -210,18 +213,36 @@ def create_app(
     datasets_dir: str | Path = "datasets",
     evaluation_dir: str | Path = "evaluation",
     notifier: Any = None,
+    demo_mode: Optional[bool] = None,
 ) -> FastAPI:
     """Create and configure the hardened FastAPI instance owning Wi-FiSense."""
     load_dotenv(override=False)
-    resolved_db = db_path if db_path is not None else os.environ.get("WIFISENSE_DB_PATH", "datasets/wifisense.db")
+    demo_active = is_demo_mode() if demo_mode is None else bool(demo_mode)
+    demo_root: Optional[Path] = None
+    if demo_active:
+        demo_root = Path(tempfile.mkdtemp(prefix="wifisense_demo_"))
+        resolved_db: str | Path = demo_root / "wifisense_demo.db"
+        resolved_datasets: str | Path = demo_root / "datasets"
+    else:
+        resolved_db = db_path if db_path is not None else os.environ.get("WIFISENSE_DB_PATH", "datasets/wifisense.db")
+        resolved_datasets = datasets_dir
+
     svc = PipelineService(
         db_path=resolved_db,
         config_path=config_path,
         models_dir=models_dir,
-        datasets_dir=datasets_dir,
+        datasets_dir=resolved_datasets,
         evaluation_dir=evaluation_dir,
         notifier=notifier,
+        demo_mode=demo_active,
     )
+
+    def _block_demo(feature: str) -> None:
+        if svc.demo_mode:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Disabled in demo mode: {feature} is unavailable in this simulated public demo.",
+            )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -237,7 +258,13 @@ def create_app(
 
     app = FastAPI(title="Wi-FiSense API", version="0.9.0", docs_url=None, redoc_url=None, lifespan=lifespan)
     secret_key, ephemeral_secret = resolve_secret_key()
-    totp_key, ephemeral_totp_key = resolve_totp_encryption_key()
+    if svc.demo_mode and not os.environ.get("WIFISENSE_TOTP_ENCRYPTION_KEY", "").strip():
+        import secrets as _secrets
+
+        # 2FA endpoints are completely disabled in demo mode; avoid requiring an unused key if omitted.
+        totp_key, ephemeral_totp_key = _secrets.token_bytes(32), False
+    else:
+        totp_key, ephemeral_totp_key = resolve_totp_encryption_key()
     prev_totp_key = resolve_totp_previous_encryption_key()
     legacy_totp_keys: list[bytes] = []
     if prev_totp_key:
@@ -252,6 +279,8 @@ def create_app(
     from backend.database.totp_repo import TOTPRepository
 
     app.state.service = svc
+    app.state.demo_mode = svc.demo_mode
+    app.state.demo_root = demo_root
     app.state.token_manager = TokenManager(secret_key=secret_key, ttl_minutes=ttl_minutes)
     app.state.rate_limiter = LoginRateLimiter(
         max_attempts=max_attempts, base_lockout_seconds=lockout_s
@@ -316,8 +345,13 @@ def create_app(
 
     # --- Public Endpoints ---
     @app.get("/health")
-    def health() -> dict[str, str]:
-        return {"status": "ok"}
+    def health() -> dict[str, Any]:
+        return {
+            "status": "ok",
+            "demo_mode": svc.demo_mode,
+            "signal_only_mode": svc.active_model is None,
+            "demo_banner": DEMO_BANNER_TEXT if svc.demo_mode else None,
+        }
 
     @app.post("/auth/login")
     def login(req: LoginRequest, request: Request) -> dict[str, Any]:
@@ -357,7 +391,18 @@ def create_app(
                 detail="Invalid username or password.",
             )
 
-        if app.state.totp_repo.is_enabled(user["username"]):
+        if svc.demo_mode and user.get("role") == "admin":
+            svc.repo.add_log(
+                "demo_admin_login_blocked",
+                actor=user["username"],
+                level="WARNING",
+            )
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Administrator accounts are disabled in public demo mode.",
+            )
+
+        if not svc.demo_mode and app.state.totp_repo.is_enabled(user["username"]):
             if not (req.otp_code or req.recovery_code):
                 return JSONResponse(
                     status_code=status.HTTP_401_UNAUTHORIZED,
@@ -405,6 +450,8 @@ def create_app(
         probe: bool = False,
         user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
+        if probe:
+            _block_demo("hardware serial probing")
         return svc.get_hardware_status(probe_stream=probe)
 
     @app.get("/live/status")
@@ -429,8 +476,11 @@ def create_app(
             if auth_h.startswith("Bearer "):
                 token = auth_h[7:].strip()
         try:
-            app.state.token_manager.verify_token(token)
+            claims = app.state.token_manager.verify_token(token)
         except ValueError:
+            await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+            return
+        if svc.demo_mode and str(claims.get("role")) == "admin":
             await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
             return
 
@@ -492,6 +542,11 @@ def create_app(
 
     @app.get("/datasets")
     def list_datasets(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        if svc.demo_mode:
+            sessions = [
+                s for s in svc.repo.list_sessions() if s.get("source_type") == DataSourceType.SIMULATED.value
+            ]
+            return {"sessions": sessions, "files": []}
         return {"sessions": svc.repo.list_sessions(), "files": svc.list_datasets()}
 
     @app.get("/datasets/preview")
@@ -500,6 +555,7 @@ def create_app(
         max_rows: int = 200,
         user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
+        _block_demo("dataset file preview")
         try:
             return svc.preview_dataset_file(file_path, max_rows=max_rows)
         except FileNotFoundError as exc:
@@ -511,6 +567,7 @@ def create_app(
     def export_session(
         session_id: str, user: dict[str, Any] = Depends(get_current_user)
     ) -> FileResponse:
+        _block_demo("dataset download/export")
         sess = svc.repo.get_session(session_id)
         if not sess or not sess.get("data_path"):
             raise HTTPException(status_code=404, detail="Session or recording file not found.")
@@ -590,6 +647,11 @@ def create_app(
         req: ReplayRequest,
         user: dict[str, Any] = Depends(require_roles("admin", "reviewer")),
     ) -> dict[str, Any]:
+        if svc.demo_mode and (
+            req.mode != "simulated_demo"
+            or (req.source_type and req.source_type != DataSourceType.SIMULATED.value)
+        ):
+            _block_demo("file/non-simulated replay")
         actor = str(user["sub"])
         try:
             if req.mode == "simulated_demo":
@@ -622,6 +684,7 @@ def create_app(
         req: LiveStartRequest,
         user: dict[str, Any] = Depends(require_roles("admin", "reviewer")),
     ) -> dict[str, Any]:
+        _block_demo("live ESP32 serial hardware streaming")
         try:
             return svc.start_live_monitoring(
                 port=req.port,
@@ -637,6 +700,7 @@ def create_app(
     def stop_live(
         user: dict[str, Any] = Depends(require_roles("admin", "reviewer")),
     ) -> dict[str, Any]:
+        _block_demo("live hardware control")
         return svc.stop_live_monitoring(actor=str(user["sub"]))
 
     # --- Admin-Only Endpoints ---
@@ -646,6 +710,7 @@ def create_app(
         source_type: str = Form(...),
         user: dict[str, Any] = Depends(require_roles("admin")),
     ) -> dict[str, Any]:
+        _block_demo("dataset upload")
         try:
             src = DataSourceType(source_type)
         except ValueError as exc:
@@ -667,6 +732,7 @@ def create_app(
         req: AddLabelRequest,
         user: dict[str, Any] = Depends(require_roles("admin")),
     ) -> dict[str, str]:
+        _block_demo("dataset labeling")
         if svc.repo.get_session(session_id) is None:
             raise HTTPException(status_code=404, detail="Session not found.")
         svc.repo.add_label(
@@ -689,6 +755,7 @@ def create_app(
         session_id: str,
         user: dict[str, Any] = Depends(require_roles("admin")),
     ) -> dict[str, Any]:
+        _block_demo("session deletion")
         deleted = svc.repo.delete_session(session_id, actor=str(user["sub"]))
         if not deleted:
             raise HTTPException(status_code=404, detail="Session not found.")
@@ -699,6 +766,7 @@ def create_app(
         participant_id: str,
         user: dict[str, Any] = Depends(require_roles("admin")),
     ) -> dict[str, Any]:
+        _block_demo("participant deletion")
         return svc.delete_participant(participant_id, actor=str(user["sub"]))
 
     @app.post("/models/switch")
@@ -706,6 +774,7 @@ def create_app(
         req: SwitchModelRequest,
         user: dict[str, Any] = Depends(require_roles("admin")),
     ) -> dict[str, Any]:
+        _block_demo("model switching")
         try:
             return svc.switch_model(req.version, actor=str(user["sub"]))
         except KeyError as exc:
@@ -717,6 +786,7 @@ def create_app(
     def rollback_model(
         user: dict[str, Any] = Depends(require_roles("admin")),
     ) -> dict[str, Any]:
+        _block_demo("model rollback")
         try:
             return svc.rollback_model(actor=str(user["sub"]))
         except KeyError as exc:
@@ -729,6 +799,7 @@ def create_app(
         req: EnvironmentRequest,
         user: dict[str, Any] = Depends(require_roles("admin")),
     ) -> dict[str, Any]:
+        _block_demo("room configuration")
         try:
             return svc.repo.upsert_environment(
                 environment_id=req.environment_id,
@@ -744,6 +815,7 @@ def create_app(
         environment_id: str,
         user: dict[str, Any] = Depends(require_roles("admin")),
     ) -> dict[str, Any]:
+        _block_demo("room deletion")
         try:
             deleted = svc.repo.delete_environment(environment_id, actor=str(user["sub"]))
         except ValueError as exc:
@@ -757,6 +829,7 @@ def create_app(
         req: SettingsUpdateRequest,
         user: dict[str, Any] = Depends(require_roles("admin")),
     ) -> dict[str, Any]:
+        _block_demo("settings updates")
         svc.update_runtime_settings(
             duplicate_suppression_seconds=req.duplicate_suppression_seconds,
             min_peak_change_rate=req.min_peak_change_rate,
@@ -834,6 +907,7 @@ def create_app(
         req: NotifyEventRequest,
         user: dict[str, Any] = Depends(require_roles("admin", "reviewer")),
     ) -> dict[str, Any]:
+        _block_demo("external email notifications")
         try:
             return svc.notify_guardians_for_event(
                 event_id, trigger_reason=req.trigger_reason, actor=str(user["sub"])
@@ -847,6 +921,7 @@ def create_app(
         req: GuardianLinkRequest,
         user: dict[str, Any] = Depends(require_roles("admin", "reviewer")),
     ) -> dict[str, Any]:
+        _block_demo("guardian response links")
         try:
             return svc.generate_guardian_link(
                 event_id=event_id, guardian_id=req.guardian_id, actor=str(user["sub"])
@@ -884,6 +959,7 @@ def create_app(
     # --- Token-Authenticated Expiring Guardian Response Link Endpoints ---
     @app.get("/guardian-response/{token}")
     def view_guardian_link_event(token: str) -> dict[str, Any]:
+        _block_demo("external guardian links")
         try:
             return svc.get_guardian_event_by_token(token)
         except ValueError as exc:
@@ -891,6 +967,7 @@ def create_app(
 
     @app.post("/guardian-response/{token}")
     def respond_via_guardian_link(token: str, req: GuardianActionRequest) -> dict[str, Any]:
+        _block_demo("external guardian links")
         try:
             return svc.submit_guardian_response_by_token(
                 raw_token=token,
@@ -923,6 +1000,7 @@ def create_app(
         req: GuardianCreateRequest,
         user: dict[str, Any] = Depends(require_roles("admin")),
     ) -> dict[str, Any]:
+        _block_demo("guardian profile creation")
         try:
             return svc.emergency_repo.create_guardian(
                 full_name=req.full_name,
@@ -945,6 +1023,7 @@ def create_app(
         req: GuardianUpdateRequest,
         user: dict[str, Any] = Depends(require_roles("admin")),
     ) -> dict[str, Any]:
+        _block_demo("guardian profile edits")
         try:
             return svc.emergency_repo.update_guardian(
                 guardian_id,
@@ -970,6 +1049,7 @@ def create_app(
         guardian_id: str,
         user: dict[str, Any] = Depends(require_roles("admin")),
     ) -> dict[str, Any]:
+        _block_demo("guardian verification")
         try:
             return svc.emergency_repo.mark_guardian_verified(guardian_id, actor=str(user["sub"]))
         except KeyError as exc:
@@ -980,6 +1060,7 @@ def create_app(
         guardian_id: str,
         user: dict[str, Any] = Depends(require_roles("admin")),
     ) -> dict[str, Any]:
+        _block_demo("guardian deletion")
         deleted = svc.emergency_repo.delete_guardian(guardian_id, actor=str(user["sub"]))
         if not deleted:
             raise HTTPException(status_code=404, detail="Guardian not found.")
@@ -997,6 +1078,7 @@ def create_app(
         req: GuardianAssignRequest,
         user: dict[str, Any] = Depends(require_roles("admin")),
     ) -> dict[str, Any]:
+        _block_demo("guardian assignment")
         try:
             return svc.emergency_repo.assign_guardian(
                 guardian_id=req.guardian_id,
@@ -1015,6 +1097,7 @@ def create_app(
         participant_id: str,
         user: dict[str, Any] = Depends(require_roles("admin")),
     ) -> dict[str, Any]:
+        _block_demo("guardian unassignment")
         deleted = svc.emergency_repo.remove_assignment(
             guardian_id, participant_id, actor=str(user["sub"])
         )
@@ -1055,6 +1138,8 @@ def create_app(
         stale_threshold_seconds: Optional[float] = None,
         user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
+        if svc.demo_mode:
+            return {"stale_threshold_seconds": svc.location_stale_seconds, "locations": [], "demo_mode": True}
         redact = user.get("role") not in {"admin", "reviewer"}
         effective_stale = (
             max(1.0, float(stale_threshold_seconds))
@@ -1077,6 +1162,7 @@ def create_app(
         req: LocationCreateRequest,
         user: dict[str, Any] = Depends(require_roles("admin", "reviewer")),
     ) -> dict[str, Any]:
+        _block_demo("location recording")
         try:
             return svc.loc_repo.record_location(
                 location_type=req.location_type,
@@ -1098,6 +1184,7 @@ def create_app(
         record_id: str,
         user: dict[str, Any] = Depends(require_roles("admin")),
     ) -> dict[str, Any]:
+        _block_demo("location deletion")
         if not svc.loc_repo.delete_location(record_id, actor=str(user["sub"])):
             raise HTTPException(status_code=404, detail="Location record not found.")
         return {"deleted": True, "record_id": record_id}
@@ -1107,6 +1194,7 @@ def create_app(
         limit: int = 100,
         user: dict[str, Any] = Depends(require_roles("admin")),
     ) -> dict[str, Any]:
+        _block_demo("location access logs")
         return {"logs": svc.loc_repo.list_location_access_logs(limit=limit)}
 
     @app.get("/hospitals")
@@ -1115,6 +1203,7 @@ def create_app(
         ref_lon: Optional[float] = None,
         user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
+        _block_demo("hospital directory lookup")
         from backend.services.location_hospital import HOSPITAL_DISCIPLINE_NOTE
 
         try:
@@ -1133,6 +1222,7 @@ def create_app(
         req: HospitalCreateRequest,
         user: dict[str, Any] = Depends(require_roles("admin")),
     ) -> dict[str, Any]:
+        _block_demo("hospital directory edits")
         try:
             return svc.loc_repo.add_hospital(
                 name=req.name,
@@ -1153,6 +1243,7 @@ def create_app(
         hospital_id: str,
         user: dict[str, Any] = Depends(require_roles("admin")),
     ) -> dict[str, Any]:
+        _block_demo("hospital deletion")
         if not svc.loc_repo.delete_hospital(hospital_id):
             raise HTTPException(status_code=404, detail="Hospital not found.")
         return {"deleted": True, "hospital_id": hospital_id}
@@ -1165,6 +1256,7 @@ def create_app(
         consent_documented: bool = False,
         user: dict[str, Any] = Depends(require_roles("admin", "reviewer")),
     ) -> dict[str, Any]:
+        _block_demo("external OpenStreetMap lookup")
         from backend.services.location_hospital import query_overpass_hospitals
 
         effective_consent = bool(consent_documented and svc.osm_lookup_consent_recorded)
@@ -1193,10 +1285,20 @@ def create_app(
     # --- Stage 9: Optional TOTP Two-Factor Authentication ---
     @app.get("/auth/2fa/status")
     def totp_status(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        if svc.demo_mode:
+            return {
+                "username": str(user["sub"]),
+                "is_enabled": False,
+                "pending_setup": False,
+                "enabled_at_utc": None,
+                "unused_recovery_codes": 0,
+                "demo_disabled": True,
+            }
         return app.state.totp_repo.status(str(user["sub"]))
 
     @app.post("/auth/2fa/setup")
     def totp_setup(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        _block_demo("two-factor authentication setup")
         return app.state.totp_repo.begin_setup(str(user["sub"]))
 
     @app.post("/auth/2fa/enable")
@@ -1204,6 +1306,7 @@ def create_app(
         req: TOTPVerifyRequest,
         user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
+        _block_demo("two-factor authentication setup")
         try:
             return app.state.totp_repo.confirm_setup(str(user["sub"]), req.otp_code)
         except ValueError as exc:
@@ -1214,6 +1317,7 @@ def create_app(
         req: TOTPVerifyRequest,
         user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
+        _block_demo("two-factor recovery code regeneration")
         username = str(user["sub"])
         ok, reason = app.state.totp_repo.verify_challenge(username, otp_code=req.otp_code)
         if not ok:
@@ -1235,6 +1339,7 @@ def create_app(
         req: TOTPVerifyRequest,
         user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
+        _block_demo("two-factor authentication management")
         username = str(user["sub"])
         ok, reason = app.state.totp_repo.verify_challenge(username, otp_code=req.otp_code)
         if not ok:
@@ -1257,6 +1362,7 @@ def create_app(
         req: AdminReset2FARequest,
         user: dict[str, Any] = Depends(require_roles("admin")),
     ) -> dict[str, Any]:
+        _block_demo("admin 2FA reset")
         admin_username = str(user["sub"])
         reauth_method: Optional[str] = None
         if req.admin_password:
@@ -1326,6 +1432,7 @@ def create_app(
         req: CreateUserRequest,
         user: dict[str, Any] = Depends(require_roles("admin")),
     ) -> dict[str, Any]:
+        _block_demo("user creation")
         try:
             return svc.repo.create_user(
                 req.username, req.password, req.role, actor=str(user["sub"])
@@ -1338,6 +1445,7 @@ def create_app(
         req: PurgeRequest,
         user: dict[str, Any] = Depends(require_roles("admin")),
     ) -> dict[str, Any]:
+        _block_demo("retention purge")
         try:
             return svc.purge_retention(
                 retention_days=req.retention_days,
@@ -1351,6 +1459,7 @@ def create_app(
     def backup_database(
         user: dict[str, Any] = Depends(require_roles("admin")),
     ) -> dict[str, str]:
+        _block_demo("database backup")
         dest = svc.datasets_dir / "backups" / "wifisense_backup.db"
         out = svc.repo.backup_database(dest)
         return {"backup_path": str(out)}
@@ -1360,6 +1469,7 @@ def create_app(
         limit: int = 100,
         user: dict[str, Any] = Depends(require_roles("admin")),
     ) -> dict[str, Any]:
+        _block_demo("audit logs")
         return {"logs": svc.repo.list_logs(limit=limit)}
 
     return app

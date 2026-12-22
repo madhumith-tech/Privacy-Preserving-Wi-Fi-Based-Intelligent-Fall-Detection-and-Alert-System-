@@ -19,6 +19,15 @@ from fastapi import Depends, HTTPException, Request, status
 VALID_ROLES = ("admin", "reviewer", "viewer")
 
 
+def is_demo_mode() -> bool:
+    """Return True only when WIFISENSE_DEMO_MODE is explicitly enabled."""
+    return os.environ.get("WIFISENSE_DEMO_MODE", "false").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }
+
+
 def _b64url_encode(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
@@ -206,13 +215,19 @@ def get_current_user(request: Request) -> dict[str, object]:
     token = auth_header[7:].strip()
     token_mgr: TokenManager = request.app.state.token_manager
     try:
-        return token_mgr.verify_token(token)
+        payload = token_mgr.verify_token(token)
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=str(exc),
             headers={"WWW-Authenticate": "Bearer"},
         ) from exc
+    if getattr(request.app.state, "demo_mode", False) and str(payload.get("role")) == "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Administrator accounts are disabled in public demo mode.",
+        )
+    return payload
 
 
 def require_roles(*allowed_roles: str):

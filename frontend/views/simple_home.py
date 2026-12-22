@@ -39,6 +39,8 @@ def render_simple_home(client: WiFiSenseAPIClient, role: str) -> None:
     events = ev_payload.get("events", [])
     rooms = envs_resp.get("environments", [])
     model_status = ov.get("model_status", "unavailable")
+    demo_mode = bool(ov.get("demo_mode"))
+    signal_only_mode = bool(ov.get("signal_only_mode"))
 
     user_info = st.session_state.get("auth_user") or {}
     username = str(user_info.get("username") or "there")
@@ -124,6 +126,17 @@ def render_simple_home(client: WiFiSenseAPIClient, role: str) -> None:
         "It cannot tell if someone is injured and does not call emergency services on its own.",
         tone="amber",
     )
+    if demo_mode:
+        mode_note = (
+            "Signal-only replay mode active (no ML model weights or real datasets committed in demo build)."
+            if signal_only_mode
+            else "Simulated demo mode active."
+        )
+        render_callout(
+            "Demo Mode Status (Simulated Data Only)",
+            f"All monitoring and alerts on this page come strictly from simulated replay data. {mode_note}",
+            tone="blue",
+        )
 
     # Immediate accessible "Are you okay?" banner with live countdown
     if pending_ev is not None:

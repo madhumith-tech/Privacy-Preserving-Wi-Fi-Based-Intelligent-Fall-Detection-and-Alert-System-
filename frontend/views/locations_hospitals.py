@@ -19,6 +19,14 @@ from frontend.components import (
 
 def render_locations_hospitals(client: WiFiSenseAPIClient, role: str, *, show_hero: bool = True) -> None:
     """Manage consented GPS/room location records and verified local hospital contacts."""
+    if st.session_state.get("ws_demo_mode"):
+        render_callout(
+            "Disabled in Demo Mode",
+            "Location recording, real hospital directories, and external OpenStreetMap lookups "
+            "are disabled in public demo mode.",
+            tone="amber",
+        )
+        return
     try:
         loc_payload = client.locations(limit=50)
         hosp_payload = client.hospitals()

@@ -8,6 +8,7 @@ __pycache__/
 
 # Environment & Secrets
 .env
+.streamlit/secrets.toml
 
 # Local Databases & Logs
 *.db
