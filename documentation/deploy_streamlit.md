@@ -7,21 +7,29 @@
 - **Entrypoint:** [`streamlit_app.py`](../streamlit_app.py) at the repository root.
 - **Process layout:** Inside the single Streamlit Community Cloud container, `streamlit_app.py` maps `st.secrets` to `WIFISENSE_*` environment variables (without logging secret values), starts the FastAPI backend once (`@st.cache_resource`) on `127.0.0.1` over HTTP, verifies `GET /health`, and launches `frontend.app.main()`.
 - **Thin-client boundary:** The Streamlit frontend communicates exclusively with FastAPI over localhost HTTP (`127.0.0.1`) and never opens SQLite directly or imports/runs the detection pipeline in the UI layer.
-- **Ephemeral database:** When `WIFISENSE_DEMO_MODE=true`, the backend creates a fresh temporary SQLite database under the OS temporary directory (`tempfile.mkdtemp(prefix="wifisense_demo_")`) on startup and seeds only fictional placeholder entities (`DEMO_RESIDENT_01`, `Demo Living Room (Simulated)`, `Demo Guardian (Fictional Placeholder)`), `viewer` and `reviewer` accounts, and one initial simulated replay session. Nothing is written inside the repository directory.
+- **Ephemeral database (shared across visitors):** When `WIFISENSE_DEMO_MODE=true`, `@st.cache_resource` launches one FastAPI backend instance per running container, creating a single temporary SQLite database under the OS temporary directory (`tempfile.mkdtemp(prefix="wifisense_demo_")`) and seeding only fictional placeholder entities (`DEMO_RESIDENT_01`, `Demo Living Room (Simulated)`, `Demo Guardian (Fictional Placeholder)`), `viewer` and `reviewer` accounts, and one initial simulated replay session. Because `@st.cache_resource` is shared across Streamlit sessions in the same container, **all concurrent visitors share that single temporary database** (replays, acknowledgements, and reviews performed by one visitor are visible to others until the container sleeps or reboots). Nothing is written inside the repository directory.
 - **Signal-only mode:** Trained `.joblib` model bundles and raw/public datasets are not committed to Git, so the demo automatically runs in `signal_only` mode (`signal_only_demo`) and displays this status in the UI.
 
 ## 2. Exact Streamlit Community Cloud Settings
 
-When creating or configuring the app in [Streamlit Community Cloud](https://share.streamlit.io/):
+When creating the app in [Streamlit Community Cloud](https://share.streamlit.io/):
 
 | Field | Value |
 | --- | --- |
 | **Repository** | Your fork or repository URL |
 | **Branch** | `demo/streamlit-cloud` |
 | **Main file path** | `streamlit_app.py` |
-| **Python version** | `3.13` (pinned in `.python-version`) |
+| **Advanced settings -> Python version** | **Explicitly select `3.13`** at deploy time (do not rely on `.python-version`) |
 
-> **Why Python 3.13?** The pinned scientific stack in `requirements.txt` (`numpy==2.5.5`, `scipy==1.18.1`, `scikit-learn==1.10.0`) requires `Python >= 3.12`. Keeping `.python-version` at `3.13` matches the verified development environment (`Python 3.13.15`).
+> **Important (Python 3.13 requirement):** The pinned scientific stack in `requirements.txt` (`numpy==2.5.5`, `scipy==1.18.1`, `scikit-learn==1.10.0`) requires `Python >= 3.12`. During deployment setup, click **Advanced settings** and explicitly choose **Python 3.13**. Do not rely solely on `.python-version` to select the runtime.
+
+### Verify Python Version in the Build Log
+
+Immediately after clicking **Deploy**:
+
+1. Open **Manage app** (bottom-right) -> view the streaming **Build logs**.
+2. Confirm that the environment setup lines explicitly show **Python `3.13`** (for example `Python 3.13.x` / `python3.13`) before package installation begins.
+3. If the build log shows an older version such as `3.11` or `3.12`, delete and recreate the app with **Python 3.13** selected under **Advanced settings**, because package installation will fail or fall back inconsistently on older runtimes.
 
 ## 3. Secrets Configuration
 
@@ -73,6 +81,7 @@ When `WIFISENSE_DEMO_MODE=true`:
 
 ## 7. Known Limitations
 
+- **Shared temporary demo database:** All visitors accessing the same deployed container share the single `@st.cache_resource` FastAPI instance and its temporary SQLite database. Any demo replay, alert acknowledgement, review, or simulated "Are you okay?" response is shared across concurrent visitors until reset.
 - **App hibernation & resets:** Streamlit Community Cloud puts idle free-tier apps to sleep and resets ephemeral temp files when containers restart or redeploy. Any demo reviews or acknowledgements performed during a session will reset on the next cold start.
 - **No live hardware:** Cloud containers cannot access local USB serial ports or ESP32-S3 CSI streams.
 - **Signal-only fallback:** Because model `.joblib` artifacts and datasets are omitted from Git, all simulated events are evaluated using `signal_only` rules rather than ML classifiers.

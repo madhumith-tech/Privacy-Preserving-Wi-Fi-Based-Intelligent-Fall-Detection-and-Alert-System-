@@ -279,6 +279,11 @@ def test_demo_mode_clean_clone_temp_db_replay_review_and_forbidden_blocks(
             client.post("/pipeline/replay", json={"mode": "file", "file_path": "fake.csv"}, headers=reviewer_h),
             client.post("/pipeline/replay", json={"mode": "public_dataset", "file_path": "fake.csv"}, headers=reviewer_h),
             client.post(
+                "/pipeline/replay",
+                json={"mode": "simulated_demo", "source_type": "REAL", "seed": 101},
+                headers=reviewer_h,
+            ),
+            client.post(
                 "/datasets/upload",
                 files={"file": ("demo.csv", b"timestamp,c0\n1.0,2.0\n")},
                 data={"source_type": "SIMULATED"},
@@ -301,9 +306,13 @@ def test_demo_mode_clean_clone_temp_db_replay_review_and_forbidden_blocks(
             client.get("/logs", headers=reviewer_h),
             client.post("/events/1/notify", json={"trigger_reason": "manual_test"}, headers=reviewer_h),
             client.post("/events/1/guardian-link", json={"guardian_id": "g_1"}, headers=reviewer_h),
+            client.get("/guardian-response/fake_token", headers=reviewer_h),
             client.post("/guardian-response/fake_token", json={"action": "handle_personally"}, headers=reviewer_h),
             client.post("/guardians", json={"full_name": "Real Name", "relationship": "Family"}, headers=reviewer_h),
+            client.post("/guardians/g_1", json={"full_name": "Updated Name"}, headers=reviewer_h),
+            client.post("/guardians/g_1/verify", json={}, headers=reviewer_h),
             client.delete("/guardians/1", headers=reviewer_h),
+            client.get("/database/migrations", headers=reviewer_h),
             client.post("/guardian-assignments", json={"guardian_id": "g_1", "participant_id": "DEMO_RESIDENT_01"}, headers=reviewer_h),
             client.delete("/guardian-assignments/g_1/DEMO_RESIDENT_01", headers=reviewer_h),
             client.post(

@@ -1128,6 +1128,7 @@ def create_app(
     def list_migrations(
         user: dict[str, Any] = Depends(require_roles("admin")),
     ) -> dict[str, Any]:
+        _block_demo("database migrations inspection")
         return {"migrations": svc.emergency_repo.applied_migrations()}
 
     # --- Stage 8: Consented Locations & Verified Hospital Directory ---
