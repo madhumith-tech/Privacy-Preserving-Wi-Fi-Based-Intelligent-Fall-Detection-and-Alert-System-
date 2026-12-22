@@ -12,8 +12,10 @@ from dotenv import load_dotenv
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
+
+from backend.api.csv_exports import build_reviewer_csv
 
 from backend.api.security import (
     LoginRateLimiter,
@@ -576,6 +578,30 @@ def create_app(
             raise HTTPException(status_code=404, detail="Recording file missing.")
         svc.repo.add_log("dataset_exported", actor=str(user["sub"]), target=session_id)
         return FileResponse(path=p, filename=p.name)
+
+    @app.get("/exports/{export_name}.csv")
+    def download_reviewer_csv(
+        export_name: str,
+        user: dict[str, Any] = Depends(require_roles("admin", "reviewer")),
+    ) -> Response:
+        with svc.repo._connect() as conn:  # noqa: SLF001
+            try:
+                csv_bytes, row_count, filename = build_reviewer_csv(
+                    conn, export_name, demo_mode=svc.demo_mode
+                )
+            except KeyError as exc:
+                raise HTTPException(status_code=404, detail="CSV export not found.") from exc
+        svc.repo.add_log(
+            "csv_export_downloaded",
+            actor=str(user["sub"]),
+            target=filename,
+            details={"row_count": row_count, "demo_mode": svc.demo_mode},
+        )
+        return Response(
+            content=csv_bytes,
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
 
     @app.get("/models")
     def list_models(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
