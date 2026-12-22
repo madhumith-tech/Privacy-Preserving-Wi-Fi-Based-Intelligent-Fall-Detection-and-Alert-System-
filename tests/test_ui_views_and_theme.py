@@ -178,6 +178,10 @@ def test_all_simple_and_advanced_views_render_cleanly_against_fastapi(tmp_path: 
     # Seed a simulated replay event (raises alert + pending "Are you okay?" confirmation) and re-render
     rep = bridge.trigger_simulated_replay(seed=101, duration_seconds=45.0)
     assert len(rep["alerts_raised"]) >= 1
+    ev_after = bridge.events(limit=10)["events"][0]
+    assert ev_after["person_response_status"] == "pending"
+    rem = compute_remaining_seconds(ev_after["person_response_deadline_utc"])
+    assert rem is not None and rem > 0
     for name, fn in SIMPLE_PAGES.items():
         fn(bridge, "admin")
     for name, fn in NAV_PAGES.items():

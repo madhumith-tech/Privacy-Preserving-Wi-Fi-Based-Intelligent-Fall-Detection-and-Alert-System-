@@ -428,7 +428,8 @@ class EmergencyRepository:
         created_at_utc: Optional[datetime] = None,
     ) -> dict[str, Any]:
         now_dt = created_at_utc or _utc_now()
-        deadline_dt = now_dt + timedelta(seconds=max(5.0, float(person_timeout_seconds)))
+        deadline_base_dt = max(_utc_now(), now_dt.astimezone(timezone.utc))
+        deadline_dt = deadline_base_dt + timedelta(seconds=max(5.0, float(person_timeout_seconds)))
         now_iso = _utc_iso(now_dt)
         loc_status = "configured_room" if environment_id else "unknown"
         event_id = f"evt_{uuid.uuid4().hex[:12]}"

@@ -18,7 +18,7 @@ from frontend.components import (
 )
 
 
-def render_guardians(client: WiFiSenseAPIClient, role: str) -> None:
+def render_guardians(client: WiFiSenseAPIClient, role: str, *, show_hero: bool = True) -> None:
     """Manage guardians, participant assignments, non-secret SMTP status, and delivery logs."""
     try:
         g_payload = client.guardians()
@@ -34,18 +34,19 @@ def render_guardians(client: WiFiSenseAPIClient, role: str) -> None:
     chan = g_payload.get("notification_channel", {})
     smtp_ready = bool(chan.get("enabled") and chan.get("configured"))
 
-    render_page_hero(
-        eyebrow="Family & Caregiver Network",
-        title="Guardians & Notifications",
-        subtitle=(
-            "Register trusted guardians, link them to monitored participant IDs, verify contact "
-            "details, and audit email notification delivery records. Credentials stay strictly in .env."
-        ),
-        badges=[
-            ("SMTP ACTIVE" if smtp_ready else "SMTP NOT CONFIGURED", "green" if smtp_ready else "amber"),
-            ("ADMIN WRITE" if role == "admin" else "MASKED READ-ONLY", "purple" if role == "admin" else "neutral"),
-        ],
-    )
+    if show_hero:
+        render_page_hero(
+            eyebrow="Family & Caregiver Network",
+            title="Guardians & Notifications",
+            subtitle=(
+                "Register trusted guardians, link them to monitored participant IDs, verify contact "
+                "details, and audit email notification delivery records. Credentials stay strictly in .env."
+            ),
+            badges=[
+                ("SMTP ACTIVE" if smtp_ready else "SMTP NOT CONFIGURED", "green" if smtp_ready else "amber"),
+                ("ADMIN WRITE" if role == "admin" else "MASKED READ-ONLY", "purple" if role == "admin" else "neutral"),
+            ],
+        )
 
     k1, k2, k3, k4 = st.columns(4)
     with k1:

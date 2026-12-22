@@ -62,35 +62,45 @@ def render_simple_home(client: WiFiSenseAPIClient, role: str) -> None:
         (e for e in events if e.get("person_response_status") == "pending"),
         None,
     )
+    real_unresolved = sum(
+        1
+        for e in events
+        if not e.get("is_replay") and e.get("resolution_status") == "unresolved_emergency"
+    )
 
-    if unresolved_em > 0 or (real_alerts > 0 and active_alerts > 0):
-        safety_label, safety_tone, safety_desc = (
+    if real_unresolved > 0 or (real_alerts > 0 and active_alerts > 0):
+        safety_label, safety_tone, safety_badge, safety_desc = (
             "Possible Fall Detected",
             "pink",
+            "CHECK NEEDED",
             "A real alert is waiting for a human check. Please check on the person.",
         )
     elif pending_ev is not None:
-        safety_label, safety_tone, safety_desc = (
+        safety_label, safety_tone, safety_badge, safety_desc = (
             "Waiting for Your Response",
             "amber",
+            "REPLY NEEDED",
             "Please answer 'Are you okay?' below.",
         )
     elif is_receiving_data:
-        safety_label, safety_tone, safety_desc = (
+        safety_label, safety_tone, safety_badge, safety_desc = (
             "Monitoring Active",
             "green",
+            "ACTIVE",
             "Receiving room updates normally with no cameras and no audio.",
         )
     elif is_device_connected:
-        safety_label, safety_tone, safety_desc = (
+        safety_label, safety_tone, safety_badge, safety_desc = (
             "Waiting for Monitoring Data",
             "amber",
+            "WAITING",
             "The room sensor is plugged in, waiting for room movement data.",
         )
     else:
-        safety_label, safety_tone, safety_desc = (
+        safety_label, safety_tone, safety_badge, safety_desc = (
             "Device Disconnected",
             "blue",
+            "STANDBY",
             "App is running in standby mode. Connect the room sensor to monitor live.",
         )
 
@@ -191,7 +201,7 @@ def render_simple_home(client: WiFiSenseAPIClient, role: str) -> None:
             active_alerts,
             f"Real: {real_alerts} • Practice: {stats.get('replay_alerts', 0)}",
             tone="pink" if (real_alerts > 0 and active_alerts > 0) else ("amber" if active_alerts > 0 else "green"),
-            badge=(safety_label.upper(), safety_tone),
+            badge=(safety_badge, safety_tone),
             compact=False,
         )
 

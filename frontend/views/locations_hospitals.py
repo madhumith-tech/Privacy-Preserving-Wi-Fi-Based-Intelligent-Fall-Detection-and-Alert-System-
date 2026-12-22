@@ -17,7 +17,7 @@ from frontend.components import (
 )
 
 
-def render_locations_hospitals(client: WiFiSenseAPIClient, role: str) -> None:
+def render_locations_hospitals(client: WiFiSenseAPIClient, role: str, *, show_hero: bool = True) -> None:
     """Manage consented GPS/room location records and verified local hospital contacts."""
     try:
         loc_payload = client.locations(limit=50)
@@ -32,18 +32,19 @@ def render_locations_hospitals(client: WiFiSenseAPIClient, role: str) -> None:
     rooms = envs_payload.get("environments", [])
     osm_enabled = bool(hosp_payload.get("osm_lookup_enabled"))
 
-    render_page_hero(
-        eyebrow="Stage 8 — Location & Care Directory",
-        title="Location & Hospitals",
-        subtitle=(
-            "Privacy-preserving room labels, explicitly consented GPS records, and verified local "
-            "hospital contacts. Never invents coordinates, hospitals, or ambulance dispatch claims."
-        ),
-        badges=[
-            ("OSM LOOKUP ON" if osm_enabled else "OFFLINE DIRECTORY ONLY", "blue" if osm_enabled else "amber"),
-            ("COORDS MASKED FOR VIEWER" if role == "viewer" else "AUTHORIZED ACCESS", "neutral" if role == "viewer" else "green"),
-        ],
-    )
+    if show_hero:
+        render_page_hero(
+            eyebrow="Stage 8 — Location & Care Directory",
+            title="Location & Hospitals",
+            subtitle=(
+                "Privacy-preserving room labels, explicitly consented GPS records, and verified local "
+                "hospital contacts. Never invents coordinates, hospitals, or ambulance dispatch claims."
+            ),
+            badges=[
+                ("OSM LOOKUP ON" if osm_enabled else "OFFLINE DIRECTORY ONLY", "blue" if osm_enabled else "amber"),
+                ("COORDS MASKED FOR VIEWER" if role == "viewer" else "AUTHORIZED ACCESS", "neutral" if role == "viewer" else "green"),
+            ],
+        )
 
     render_callout(
         "Emergency Assistance Disclaimer",

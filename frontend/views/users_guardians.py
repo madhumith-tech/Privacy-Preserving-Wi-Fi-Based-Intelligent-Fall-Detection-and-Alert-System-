@@ -119,8 +119,8 @@ def render_users_and_guardians(client: WiFiSenseAPIClient, role: str) -> None:
         ]
     )
     with tab_g:
-        render_guardians(client, role)
+        render_guardians(client, role, show_hero=False)
     with tab_u:
         _render_users_tab(client, role)
     with tab_loc:
-        render_locations_hospitals(client, role)
+        render_locations_hospitals(client, role, show_hero=False)

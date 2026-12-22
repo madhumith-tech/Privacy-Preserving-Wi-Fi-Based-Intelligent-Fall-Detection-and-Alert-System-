@@ -359,7 +359,7 @@ section[data-testid="stSidebar"] div[role="radiogroup"] > label > div:first-chil
   gap: 0.34rem;
   margin-bottom: 0.7rem;
   position: relative;
-  overflow: visible;
+  overflow-x: hidden;
 }}
 
 .ws-kpi::before {{
@@ -397,18 +397,19 @@ section[data-testid="stSidebar"] div[role="radiogroup"] > label > div:first-chil
 }}
 
 .ws-kpi-value {{
-  font-size: 1.42rem;
+  font-size: 1.38rem;
   font-weight: 780;
   letter-spacing: -0.02em;
   color: var(--ws-text);
   line-height: 1.24;
   white-space: normal;
-  overflow-wrap: anywhere;
+  overflow-wrap: normal;
+  word-break: normal;
   text-overflow: clip;
 }}
 
 .ws-kpi-value.compact {{
-  font-size: 1.05rem;
+  font-size: 0.94rem;
 }}
 
 .ws-kpi-sub {{
@@ -427,9 +428,11 @@ section[data-testid="stSidebar"] div[role="radiogroup"] > label > div:first-chil
   font-size: 0.72rem;
   font-weight: 660;
   letter-spacing: 0.02em;
-  line-height: 1.2;
+  line-height: 1.25;
   border: 1px solid transparent;
-  white-space: nowrap;
+  white-space: normal;
+  max-width: 100%;
+  overflow-wrap: break-word;
 }}
 
 .ws-pill-glyph {{
