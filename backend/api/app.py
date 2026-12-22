@@ -141,6 +141,34 @@ class CreateUserRequest(BaseModel):
 class LoginRequest(BaseModel):
     username: str = Field(..., min_length=1, max_length=64)
     password: str = Field(..., min_length=1, max_length=128)
+    otp_code: Optional[str] = Field(default=None, max_length=16)
+    recovery_code: Optional[str] = Field(default=None, max_length=32)
+
+
+class TOTPVerifyRequest(BaseModel):
+    otp_code: str = Field(..., min_length=4, max_length=16)
+
+
+class LocationCreateRequest(BaseModel):
+    location_type: str = Field(..., pattern="^(gps|configured_room|unknown)$")
+    participant_id: Optional[str] = Field(default=None, max_length=64)
+    environment_id: Optional[str] = Field(default=None, max_length=64)
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+    accuracy_meters: Optional[float] = Field(default=None, ge=0.0, le=50000.0)
+    source_label: str = Field(default="manual_entry", max_length=64)
+    consent_recorded: bool = False
+    notes: Optional[str] = Field(default=None, max_length=400)
+
+
+class HospitalCreateRequest(BaseModel):
+    name: str = Field(..., min_length=2, max_length=160)
+    address: Optional[str] = Field(default=None, max_length=300)
+    phone: Optional[str] = Field(default=None, max_length=80)
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+    emergency_dept_note: Optional[str] = Field(default=None, max_length=240)
+    is_verified: bool = True
 
 
 class AddLabelRequest(BaseModel):
@@ -195,16 +223,24 @@ def create_app(
             for sid in remaining:
                 svc.close_live_session(sid, actor="lifespan_shutdown")
 
-    app = FastAPI(title="Wi-FiSense API", version="0.8.0", docs_url=None, redoc_url=None, lifespan=lifespan)
+    app = FastAPI(title="Wi-FiSense API", version="0.9.0", docs_url=None, redoc_url=None, lifespan=lifespan)
     secret_key, ephemeral_secret = resolve_secret_key()
     ttl_minutes = int(os.environ.get("WIFISENSE_TOKEN_TTL_MINUTES", "60"))
     max_attempts = int(os.environ.get("WIFISENSE_MAX_LOGIN_ATTEMPTS", "5"))
     lockout_s = float(os.environ.get("WIFISENSE_LOCKOUT_SECONDS", "60"))
 
+    from backend.database.totp_repo import TOTPRepository
+
     app.state.service = svc
     app.state.token_manager = TokenManager(secret_key=secret_key, ttl_minutes=ttl_minutes)
     app.state.rate_limiter = LoginRateLimiter(
         max_attempts=max_attempts, base_lockout_seconds=lockout_s
+    )
+    app.state.totp_repo = TOTPRepository(
+        db_path=resolved_db,
+        master_key=secret_key,
+        max_failures=max_attempts,
+        lockout_seconds=int(lockout_s),
     )
     if ephemeral_secret:
         svc.repo.add_log(
@@ -293,6 +329,32 @@ def create_app(
                 detail="Invalid username or password.",
             )
 
+        if app.state.totp_repo.is_enabled(user["username"]):
+            if not (req.otp_code or req.recovery_code):
+                return JSONResponse(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    content={
+                        "detail": "Two-factor verification code required.",
+                        "two_factor_required": True,
+                    },
+                )
+            ok_2fa, reason_2fa = app.state.totp_repo.verify_challenge(
+                user["username"],
+                otp_code=req.otp_code,
+                recovery_code=req.recovery_code,
+            )
+            if not ok_2fa:
+                app.state.rate_limiter.record_failure(key)
+                if reason_2fa == "locked":
+                    raise HTTPException(
+                        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                        detail="Too many failed 2FA attempts. Temporarily locked.",
+                    )
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Invalid authenticator or recovery code.",
+                )
+
         app.state.rate_limiter.reset(key)
         token, exp = app.state.token_manager.create_token(user["username"], user["role"])
         svc.repo.add_log("login_success", actor=user["username"], details={"role": user["role"]})
@@ -302,6 +364,7 @@ def create_app(
             "token_type": "bearer",
             "expires_at": exp,
             "user": user,
+            "two_factor_enabled": app.state.totp_repo.is_enabled(user["username"]),
         }
 
     # --- Viewer+ Read Endpoints ---
@@ -942,6 +1005,185 @@ def create_app(
         user: dict[str, Any] = Depends(require_roles("admin")),
     ) -> dict[str, Any]:
         return {"migrations": svc.emergency_repo.applied_migrations()}
+
+    # --- Stage 8: Consented Locations & Verified Hospital Directory ---
+    @app.get("/locations")
+    def list_locations(
+        participant_id: Optional[str] = None,
+        limit: int = 50,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        redact = user.get("role") not in {"admin", "reviewer"}
+        return {
+            "locations": svc.loc_repo.list_locations(
+                participant_id=participant_id,
+                limit=limit,
+                actor=str(user["sub"]),
+                redact_coords=redact,
+            )
+        }
+
+    @app.post("/locations")
+    def record_location(
+        req: LocationCreateRequest,
+        user: dict[str, Any] = Depends(require_roles("admin", "reviewer")),
+    ) -> dict[str, Any]:
+        try:
+            return svc.loc_repo.record_location(
+                location_type=req.location_type,
+                participant_id=req.participant_id,
+                environment_id=req.environment_id,
+                latitude=req.latitude,
+                longitude=req.longitude,
+                accuracy_meters=req.accuracy_meters,
+                source_label=req.source_label,
+                consent_recorded=req.consent_recorded,
+                notes=req.notes,
+                actor=str(user["sub"]),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.delete("/locations/{record_id}")
+    def delete_location(
+        record_id: str,
+        user: dict[str, Any] = Depends(require_roles("admin")),
+    ) -> dict[str, Any]:
+        if not svc.loc_repo.delete_location(record_id, actor=str(user["sub"])):
+            raise HTTPException(status_code=404, detail="Location record not found.")
+        return {"deleted": True, "record_id": record_id}
+
+    @app.get("/locations/access-logs")
+    def list_location_access_logs(
+        limit: int = 100,
+        user: dict[str, Any] = Depends(require_roles("admin")),
+    ) -> dict[str, Any]:
+        return {"logs": svc.loc_repo.list_location_access_logs(limit=limit)}
+
+    @app.get("/hospitals")
+    def list_hospitals(
+        ref_lat: Optional[float] = None,
+        ref_lon: Optional[float] = None,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        from backend.services.location_hospital import (
+            HOSPITAL_DISCIPLINE_NOTE,
+            osm_lookup_enabled,
+        )
+
+        try:
+            items = svc.loc_repo.list_hospitals(ref_lat=ref_lat, ref_lon=ref_lon)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {
+            "hospitals": items,
+            "osm_lookup_enabled": osm_lookup_enabled(),
+            "disclaimer": HOSPITAL_DISCIPLINE_NOTE,
+        }
+
+    @app.post("/hospitals")
+    def create_hospital(
+        req: HospitalCreateRequest,
+        user: dict[str, Any] = Depends(require_roles("admin")),
+    ) -> dict[str, Any]:
+        try:
+            return svc.loc_repo.add_hospital(
+                name=req.name,
+                address=req.address,
+                phone=req.phone,
+                latitude=req.latitude,
+                longitude=req.longitude,
+                emergency_dept_note=req.emergency_dept_note,
+                source_label="MANUAL_VERIFIED",
+                is_verified=req.is_verified,
+                actor=str(user["sub"]),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.delete("/hospitals/{hospital_id}")
+    def delete_hospital(
+        hospital_id: str,
+        user: dict[str, Any] = Depends(require_roles("admin")),
+    ) -> dict[str, Any]:
+        if not svc.loc_repo.delete_hospital(hospital_id):
+            raise HTTPException(status_code=404, detail="Hospital not found.")
+        return {"deleted": True, "hospital_id": hospital_id}
+
+    @app.get("/hospitals/search-osm")
+    def search_osm_hospitals(
+        latitude: float,
+        longitude: float,
+        radius_meters: int = 5000,
+        user: dict[str, Any] = Depends(require_roles("admin", "reviewer")),
+    ) -> dict[str, Any]:
+        from backend.services.location_hospital import query_overpass_hospitals
+
+        try:
+            return query_overpass_hospitals(
+                latitude=latitude,
+                longitude=longitude,
+                radius_meters=radius_meters,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    # --- Stage 9: Optional TOTP Two-Factor Authentication ---
+    @app.get("/auth/2fa/status")
+    def totp_status(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        return app.state.totp_repo.status(str(user["sub"]))
+
+    @app.post("/auth/2fa/setup")
+    def totp_setup(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        return app.state.totp_repo.begin_setup(str(user["sub"]))
+
+    @app.post("/auth/2fa/enable")
+    def totp_enable(
+        req: TOTPVerifyRequest,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        try:
+            return app.state.totp_repo.confirm_setup(str(user["sub"]), req.otp_code)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/auth/2fa/regenerate-recovery")
+    def totp_regen_recovery(
+        req: TOTPVerifyRequest,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        username = str(user["sub"])
+        ok, reason = app.state.totp_repo.verify_challenge(username, otp_code=req.otp_code)
+        if not ok:
+            raise HTTPException(
+                status_code=401 if reason != "locked" else 429,
+                detail="Invalid authenticator code." if reason != "locked" else "Too many failed 2FA attempts.",
+            )
+        codes = app.state.totp_repo.regenerate_recovery_codes(username)
+        return {"username": username, "recovery_codes": codes}
+
+    @app.post("/auth/2fa/disable")
+    def totp_disable(
+        req: TOTPVerifyRequest,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        username = str(user["sub"])
+        ok, reason = app.state.totp_repo.verify_challenge(username, otp_code=req.otp_code)
+        if not ok:
+            raise HTTPException(
+                status_code=401 if reason != "locked" else 429,
+                detail="Invalid authenticator code." if reason != "locked" else "Too many failed 2FA attempts.",
+            )
+        app.state.totp_repo.disable(username, actor=username)
+        return {"username": username, "is_enabled": False}
+
+    @app.post("/users/{username}/2fa/disable")
+    def admin_reset_user_2fa(
+        username: str,
+        user: dict[str, Any] = Depends(require_roles("admin")),
+    ) -> dict[str, Any]:
+        disabled = app.state.totp_repo.disable(username, actor=str(user["sub"]))
+        return {"username": username, "disabled": disabled}
 
     @app.post("/users")
     def create_user(

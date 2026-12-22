@@ -25,6 +25,7 @@ from backend.alerts.notifier import (
 )
 from backend.database.emergency_repo import EmergencyRepository
 from backend.database.repository import DatabaseRepository, utc_now_iso
+from backend.services.location_hospital import LocationHospitalRepository
 from backend.features.config import FeatureConfig
 from backend.features.extractor import CSIFeatureExtractor
 from backend.hardware.file_playback import FilePlaybackAdapter
@@ -112,6 +113,7 @@ class PipelineService:
         self.evaluation_dir = Path(evaluation_dir)
         self.repo = DatabaseRepository(db_path)
         self.emergency_repo = EmergencyRepository(db_path)
+        self.loc_repo = LocationHospitalRepository(db_path)
         self.notifier = notifier or SMTPNotifier(SMTPConfig.from_env())
 
         self.pre_cfg = PreprocessingConfig.from_yaml(self.config_path)

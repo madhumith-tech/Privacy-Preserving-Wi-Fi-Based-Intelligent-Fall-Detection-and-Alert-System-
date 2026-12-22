@@ -188,8 +188,92 @@ def _apply_migrations(conn: sqlite3.Connection) -> list[int]:
             (1, "stages5_7_confirmation_guardians_notifications", now_iso),
         )
         newly_applied.append(1)
+    if 2 not in applied:
+        conn.executescript(MIGRATION_V2_SQL)
+        from datetime import datetime, timezone
+
+        now_iso = datetime.now(timezone.utc).isoformat()
+        conn.execute(
+            "INSERT INTO schema_migrations (version, name, applied_at_utc) VALUES (?, ?, ?)",
+            (2, "stages8_9_location_hospitals_totp", now_iso),
+        )
+        newly_applied.append(2)
     conn.commit()
     return newly_applied
+
+
+MIGRATION_V2_SQL = """
+CREATE TABLE IF NOT EXISTS location_records (
+    record_id TEXT PRIMARY KEY,
+    participant_id TEXT,
+    environment_id TEXT,
+    location_type TEXT NOT NULL CHECK(location_type IN ('gps', 'configured_room', 'unknown')),
+    latitude REAL,
+    longitude REAL,
+    accuracy_meters REAL,
+    source_label TEXT NOT NULL,
+    consent_recorded INTEGER NOT NULL DEFAULT 0,
+    notes TEXT,
+    recorded_by TEXT NOT NULL,
+    recorded_at_utc TEXT NOT NULL,
+    FOREIGN KEY(participant_id) REFERENCES participants(participant_id) ON DELETE SET NULL,
+    FOREIGN KEY(environment_id) REFERENCES environments(environment_id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS hospital_directory (
+    hospital_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    address TEXT,
+    phone TEXT,
+    latitude REAL,
+    longitude REAL,
+    emergency_dept_note TEXT,
+    source_label TEXT NOT NULL CHECK(source_label IN ('MANUAL_VERIFIED', 'OPENSTREETMAP_OVERPASS')),
+    is_verified INTEGER NOT NULL DEFAULT 0,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    created_by TEXT NOT NULL,
+    created_at_utc TEXT NOT NULL,
+    updated_at_utc TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS location_access_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    timestamp_utc TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    target_type TEXT NOT NULL,
+    target_id TEXT,
+    reason TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS user_2fa (
+    username TEXT PRIMARY KEY,
+    secret_ciphertext TEXT NOT NULL,
+    is_enabled INTEGER NOT NULL DEFAULT 0,
+    pending_setup INTEGER NOT NULL DEFAULT 1,
+    last_verified_step INTEGER,
+    failed_attempts INTEGER NOT NULL DEFAULT 0,
+    locked_until_utc TEXT,
+    created_at_utc TEXT NOT NULL,
+    enabled_at_utc TEXT,
+    updated_at_utc TEXT NOT NULL,
+    FOREIGN KEY(username) REFERENCES users(username) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS user_2fa_recovery_codes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL,
+    code_salt TEXT NOT NULL,
+    code_sha256 TEXT NOT NULL,
+    used_at_utc TEXT,
+    created_at_utc TEXT NOT NULL,
+    FOREIGN KEY(username) REFERENCES users(username) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_location_records_participant ON location_records(participant_id);
+CREATE INDEX IF NOT EXISTS idx_location_records_time ON location_records(recorded_at_utc);
+CREATE INDEX IF NOT EXISTS idx_hospital_directory_active ON hospital_directory(is_active);
+CREATE INDEX IF NOT EXISTS idx_recovery_codes_user ON user_2fa_recovery_codes(username);
+"""
 
 
 MIGRATION_V1_SQL = """

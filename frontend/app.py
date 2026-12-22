@@ -33,9 +33,11 @@ from frontend.views.dataset import render_dataset
 from frontend.views.emergency import render_emergency_center, render_token_guardian_panel
 from frontend.views.guardians import render_guardians
 from frontend.views.live import render_live
+from frontend.views.locations_hospitals import render_locations_hospitals
 from frontend.views.models import render_models
 from frontend.views.overview import render_overview
 from frontend.views.settings import render_settings
+from frontend.views.simple_activity import render_simple_activity
 from frontend.views.simple_home import render_simple_home
 
 API_URL = os.environ.get("WIFISENSE_API_URL", "http://127.0.0.1:8000")
@@ -46,10 +48,22 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
+
+def _render_simple_alerts(client: WiFiSenseAPIClient, role: str) -> None:
+    """Combined caregiver-friendly Alerts, Person Safety Check & Guardian Response page."""
+    tab_safety, tab_queue = st.tabs(["Safety Check & Guardian Response", "Alert Review Queue"])
+    with tab_safety:
+        render_emergency_center(client, role)
+    with tab_queue:
+        render_alerts(client, role)
+
+
 SIMPLE_PAGES = {
-    "Home Status": render_simple_home,
-    "Safety & Guardian": render_emergency_center,
-    "Alerts & Check": render_alerts,
+    "Home": render_simple_home,
+    "Alerts": _render_simple_alerts,
+    "Activity": render_simple_activity,
+    "Guardians": render_guardians,
+    "Settings": render_settings,
 }
 
 NAV_PAGES = {
@@ -57,6 +71,7 @@ NAV_PAGES = {
     "Live": render_live,
     "Safety & Guardian": render_emergency_center,
     "Guardians": render_guardians,
+    "Location & Hospitals": render_locations_hospitals,
     "Alerts": render_alerts,
     "Analytics": render_analytics,
     "Dataset": render_dataset,
@@ -111,19 +126,27 @@ def _render_sign_in(probe: WiFiSenseAPIClient) -> None:
         with st.form("login_form"):
             uname = st.text_input("Username", placeholder="Enter your username")
             pw = st.text_input("Password", type="password", placeholder="Enter your password")
+            with st.expander("Have Two-Factor Authentication (2FA) enabled?", expanded=bool(st.session_state.get("login_needs_2fa"))):
+                otp_code = st.text_input("6-digit Authenticator Code (optional)", max_chars=8)
+                rec_code = st.text_input("Or single-use Recovery Code (optional)", max_chars=16)
             submitted = st.form_submit_button("Sign In", type="primary", width="stretch")
             if submitted:
                 try:
-                    res = probe.login(uname, pw)
+                    res = probe.login(
+                        uname,
+                        pw,
+                        otp_code=otp_code or None,
+                        recovery_code=rec_code or None,
+                    )
+                    st.session_state.pop("login_needs_2fa", None)
                     st.session_state["auth_token"] = res["access_token"]
                     st.session_state["auth_user"] = res["user"]
                     st.rerun()
                 except Exception as exc:  # noqa: BLE001
-                    render_callout(
-                        "Sign-In Failed",
-                        format_api_error(exc),
-                        tone="pink",
-                    )
+                    msg = format_api_error(exc)
+                    if "two-factor" in msg.lower():
+                        st.session_state["login_needs_2fa"] = True
+                    render_callout("Sign-In Failed", msg, tone="pink")
         st.markdown("<div style='height:0.65rem;'></div>", unsafe_allow_html=True)
         render_callout(
             "Local Research Prototype",
@@ -169,6 +192,8 @@ def main() -> None:
     if st.sidebar.button("Sign Out", width="stretch"):
         st.session_state["auth_token"] = None
         st.session_state["auth_user"] = None
+        st.session_state.pop("totp_setup_data", None)
+        st.session_state.pop("new_recovery_codes", None)
         st.rerun()
 
     st.sidebar.markdown('<div class="ws-nav-label">Dashboard Mode</div>', unsafe_allow_html=True)

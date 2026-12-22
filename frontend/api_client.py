@@ -52,8 +52,19 @@ class WiFiSenseAPIClient:
     def health(self) -> dict[str, Any]:
         return self._get("/health")
 
-    def login(self, username: str, password: str) -> dict[str, Any]:
-        return self._post("/auth/login", {"username": username, "password": password})
+    def login(
+        self,
+        username: str,
+        password: str,
+        otp_code: Optional[str] = None,
+        recovery_code: Optional[str] = None,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {"username": username, "password": password}
+        if otp_code:
+            body["otp_code"] = otp_code.strip()
+        if recovery_code:
+            body["recovery_code"] = recovery_code.strip()
+        return self._post("/auth/login", body)
 
     def overview(self) -> dict[str, Any]:
         return self._get("/overview")
@@ -304,3 +315,65 @@ class WiFiSenseAPIClient:
 
     def migrations(self) -> dict[str, Any]:
         return self._get("/database/migrations")
+
+    # --- Stage 8: Locations & Verified Hospital Directory ---
+    def locations(self, participant_id: Optional[str] = None, limit: int = 50) -> dict[str, Any]:
+        params: dict[str, Any] = {"limit": limit}
+        if participant_id:
+            params["participant_id"] = participant_id
+        return self._get("/locations", params=params)
+
+    def record_location(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._post("/locations", payload)
+
+    def delete_location(self, record_id: str) -> dict[str, Any]:
+        return self._delete(f"/locations/{record_id}")
+
+    def location_access_logs(self, limit: int = 100) -> dict[str, Any]:
+        return self._get("/locations/access-logs", {"limit": limit})
+
+    def hospitals(
+        self, ref_lat: Optional[float] = None, ref_lon: Optional[float] = None
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {}
+        if ref_lat is not None and ref_lon is not None:
+            params["ref_lat"] = ref_lat
+            params["ref_lon"] = ref_lon
+        return self._get("/hospitals", params=params or None)
+
+    def add_hospital(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._post("/hospitals", payload)
+
+    def delete_hospital(self, hospital_id: str) -> dict[str, Any]:
+        return self._delete(f"/hospitals/{hospital_id}")
+
+    def search_osm_hospitals(
+        self, latitude: float, longitude: float, radius_meters: int = 5000
+    ) -> dict[str, Any]:
+        return self._get(
+            "/hospitals/search-osm",
+            {
+                "latitude": latitude,
+                "longitude": longitude,
+                "radius_meters": radius_meters,
+            },
+        )
+
+    # --- Stage 9: Optional TOTP Two-Factor Authentication ---
+    def totp_status(self) -> dict[str, Any]:
+        return self._get("/auth/2fa/status")
+
+    def totp_setup(self) -> dict[str, Any]:
+        return self._post("/auth/2fa/setup", {})
+
+    def totp_enable(self, otp_code: str) -> dict[str, Any]:
+        return self._post("/auth/2fa/enable", {"otp_code": otp_code})
+
+    def totp_regenerate_recovery(self, otp_code: str) -> dict[str, Any]:
+        return self._post("/auth/2fa/regenerate-recovery", {"otp_code": otp_code})
+
+    def totp_disable(self, otp_code: str) -> dict[str, Any]:
+        return self._post("/auth/2fa/disable", {"otp_code": otp_code})
+
+    def admin_reset_user_2fa(self, username: str) -> dict[str, Any]:
+        return self._post(f"/users/{username}/2fa/disable", {})

@@ -1,4 +1,4 @@
-"""Design tokens, scoped CSS, and Plotly styling for Wi-FiSense (Light Clinical SaaS)."""
+"""Design tokens, scoped CSS, and Plotly styling for Wi-FiSense (Precision Blue SaaS)."""
 
 from __future__ import annotations
 
@@ -6,30 +6,42 @@ import plotly.graph_objects as go
 import streamlit as st
 
 COLORS = {
-    "deep_purple": "#5B3CC4",
-    "deep_purple_hover": "#4A2FA8",
-    "lavender": "#8B75E8",
-    "light_lavender": "#DCD2FF",
-    "whisper_lavender": "#EFEBFF",
-    "soft_blue": "#EAF0FF",
-    "soft_blue_ink": "#274799",
-    "pastel_green": "#BFE8D0",
-    "pastel_green_soft": "#E9F7EF",
-    "pastel_green_ink": "#165E3B",
-    "pastel_pink": "#F9D6E3",
-    "pastel_pink_soft": "#FDF0F5",
-    "pastel_pink_ink": "#8E224B",
-    "pastel_amber": "#FDECC8",
-    "pastel_amber_soft": "#FFF8E9",
-    "pastel_amber_ink": "#7A4E09",
-    "bg": "#F8F7FC",
+    # Primary Precision Blue tokens
+    "primary": "#2563EB",
+    "primary_hover": "#1D4ED8",
+    "primary_soft": "#EFF6FF",
+    "primary_border": "#BFDBFE",
+    "sky": "#3B82F6",
+    "sky_soft": "#DBEAFE",
+    "sky_ink": "#1E40AF",
+    "navy": "#0F172A",
+    # Compatibility aliases kept so existing views reference valid Precision Blue colors
+    "deep_purple": "#2563EB",
+    "deep_purple_hover": "#1D4ED8",
+    "lavender": "#60A5FA",
+    "light_lavender": "#BFDBFE",
+    "whisper_lavender": "#EFF6FF",
+    "soft_blue": "#EFF6FF",
+    "soft_blue_ink": "#1E40AF",
+    # Semantic clinical tones
+    "pastel_green": "#A7F3D0",
+    "pastel_green_soft": "#ECFDF5",
+    "pastel_green_ink": "#065F46",
+    "pastel_pink": "#FECDD3",
+    "pastel_pink_soft": "#FFF1F2",
+    "pastel_pink_ink": "#9F1239",
+    "pastel_amber": "#FDE68A",
+    "pastel_amber_soft": "#FFFBEB",
+    "pastel_amber_ink": "#92400E",
+    # Neutrals
+    "bg": "#F6F8FC",
     "surface": "#FFFFFF",
-    "surface_muted": "#F4F2FA",
-    "border": "#E6E1F3",
-    "border_strong": "#DCD2FF",
-    "text_primary": "#1E1B2E",
-    "text_secondary": "#544F6E",
-    "text_muted": "#7A7492",
+    "surface_muted": "#F1F5F9",
+    "border": "#E2E8F0",
+    "border_strong": "#CBD5E1",
+    "text_primary": "#0F172A",
+    "text_secondary": "#475569",
+    "text_muted": "#64748B",
 }
 
 FONT_STACK = (
@@ -40,13 +52,14 @@ FONT_STACK = (
 APP_CSS = f"""
 <style>
 :root {{
-  --ws-purple: {COLORS["deep_purple"]};
-  --ws-purple-hover: {COLORS["deep_purple_hover"]};
-  --ws-lavender: {COLORS["lavender"]};
-  --ws-light-lavender: {COLORS["light_lavender"]};
-  --ws-whisper-lavender: {COLORS["whisper_lavender"]};
-  --ws-soft-blue: {COLORS["soft_blue"]};
-  --ws-soft-blue-ink: {COLORS["soft_blue_ink"]};
+  --ws-primary: {COLORS["primary"]};
+  --ws-primary-hover: {COLORS["primary_hover"]};
+  --ws-primary-soft: {COLORS["primary_soft"]};
+  --ws-primary-border: {COLORS["primary_border"]};
+  --ws-sky: {COLORS["sky"]};
+  --ws-sky-soft: {COLORS["sky_soft"]};
+  --ws-sky-ink: {COLORS["sky_ink"]};
+  --ws-navy: {COLORS["navy"]};
   --ws-green: {COLORS["pastel_green"]};
   --ws-green-soft: {COLORS["pastel_green_soft"]};
   --ws-green-ink: {COLORS["pastel_green_ink"]};
@@ -67,8 +80,8 @@ APP_CSS = f"""
   --ws-radius-sm: 10px;
   --ws-radius-md: 14px;
   --ws-radius-lg: 18px;
-  --ws-shadow-sm: 0 1px 2px rgba(30, 27, 46, 0.04), 0 4px 12px rgba(91, 60, 196, 0.04);
-  --ws-shadow-md: 0 4px 12px rgba(30, 27, 46, 0.05), 0 14px 32px rgba(91, 60, 196, 0.07);
+  --ws-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04), 0 4px 12px rgba(37, 99, 235, 0.04);
+  --ws-shadow-md: 0 4px 14px rgba(15, 23, 42, 0.06), 0 16px 36px rgba(37, 99, 235, 0.08);
 }}
 
 html, body, [class*="css"], .stApp {{
@@ -79,34 +92,32 @@ html, body, [class*="css"], .stApp {{
 
 .stApp {{
   background:
-    radial-gradient(900px 420px at 8% -5%, rgba(220, 210, 255, 0.34), transparent 60%),
-    radial-gradient(760px 380px at 96% 0%, rgba(234, 240, 255, 0.72), transparent 58%),
+    radial-gradient(920px 420px at 4% -6%, rgba(219, 234, 254, 0.72), transparent 60%),
+    radial-gradient(760px 380px at 96% 0%, rgba(239, 246, 255, 0.90), transparent 58%),
     var(--ws-bg);
 }}
 
-/* Keep header usable for mobile sidebar toggle while removing heavy chrome */
 header[data-testid="stHeader"] {{
-  background: rgba(248, 247, 252, 0.78);
+  background: rgba(246, 248, 252, 0.82);
   backdrop-filter: blur(10px);
 }}
 
 .main .block-container {{
-  padding-top: 1.5rem;
+  padding-top: 1.45rem;
   padding-bottom: 2.5rem;
   max-width: 1380px;
 }}
 
-/* Sidebar surface */
+/* Sidebar */
 section[data-testid="stSidebar"] {{
   background-color: var(--ws-surface);
   border-right: 1px solid var(--ws-border);
 }}
 
 section[data-testid="stSidebar"] > div {{
-  padding-top: 1.25rem;
+  padding-top: 1.2rem;
 }}
 
-/* Sidebar brand block */
 .ws-brand {{
   display: flex;
   align-items: center;
@@ -117,22 +128,22 @@ section[data-testid="stSidebar"] > div {{
 }}
 
 .ws-brand-mark {{
-  width: 38px;
-  height: 38px;
+  width: 40px;
+  height: 40px;
   border-radius: 12px;
-  background: linear-gradient(135deg, var(--ws-purple), var(--ws-lavender));
+  background: linear-gradient(135deg, var(--ws-primary), var(--ws-sky));
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  box-shadow: 0 6px 14px rgba(91, 60, 196, 0.22);
+  box-shadow: 0 6px 16px rgba(37, 99, 235, 0.25);
 }}
 
 .ws-brand-title {{
-  font-size: 1.08rem;
-  font-weight: 700;
+  font-size: 1.1rem;
+  font-weight: 760;
   letter-spacing: -0.02em;
-  color: var(--ws-text);
+  color: var(--ws-navy);
   line-height: 1.15;
 }}
 
@@ -146,13 +157,13 @@ section[data-testid="stSidebar"] > div {{
   display: inline-flex;
   align-items: center;
   gap: 0.35rem;
-  padding: 0.28rem 0.62rem;
+  padding: 0.28rem 0.66rem;
   border-radius: 999px;
   background: var(--ws-green-soft);
   border: 1px solid var(--ws-green);
   color: var(--ws-green-ink);
   font-size: 0.7rem;
-  font-weight: 600;
+  font-weight: 650;
   margin: 0.5rem 0 0.85rem 0;
 }}
 
@@ -160,13 +171,13 @@ section[data-testid="stSidebar"] > div {{
   background: var(--ws-bg);
   border: 1px solid var(--ws-border);
   border-radius: var(--ws-radius-md);
-  padding: 0.75rem 0.85rem;
+  padding: 0.72rem 0.85rem;
   margin-bottom: 0.75rem;
 }}
 
 .ws-user-label {{
   font-size: 0.68rem;
-  font-weight: 600;
+  font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--ws-text-muted);
@@ -182,8 +193,8 @@ section[data-testid="stSidebar"] > div {{
 
 .ws-user-name {{
   font-size: 0.9rem;
-  font-weight: 600;
-  color: var(--ws-text);
+  font-weight: 650;
+  color: var(--ws-navy);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -195,19 +206,18 @@ section[data-testid="stSidebar"] > div {{
   text-transform: uppercase;
   letter-spacing: 0.07em;
   color: var(--ws-text-muted);
-  margin: 0.75rem 0 0.35rem 0.15rem;
+  margin: 0.78rem 0 0.35rem 0.15rem;
 }}
 
-/* Refined sidebar radio navigation */
 section[data-testid="stSidebar"] div[role="radiogroup"] {{
-  gap: 0.28rem;
+  gap: 0.26rem;
 }}
 
 section[data-testid="stSidebar"] div[role="radiogroup"] > label {{
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 11px;
-  padding: 0.52rem 0.78rem;
+  border-radius: 10px;
+  padding: 0.5rem 0.78rem;
   margin: 0;
   cursor: pointer;
   transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
@@ -219,13 +229,13 @@ section[data-testid="stSidebar"] div[role="radiogroup"] > label:hover {{
 }}
 
 section[data-testid="stSidebar"] div[role="radiogroup"] > label:has(input:checked) {{
-  background: var(--ws-whisper-lavender);
-  border-color: var(--ws-light-lavender);
+  background: var(--ws-primary-soft);
+  border-color: var(--ws-primary-border);
 }}
 
 section[data-testid="stSidebar"] div[role="radiogroup"] > label:has(input:checked) p {{
-  color: var(--ws-purple);
-  font-weight: 650;
+  color: var(--ws-primary);
+  font-weight: 660;
 }}
 
 section[data-testid="stSidebar"] div[role="radiogroup"] > label > div:first-child {{
@@ -234,10 +244,10 @@ section[data-testid="stSidebar"] div[role="radiogroup"] > label > div:first-chil
 
 /* Hero / page header */
 .ws-hero {{
-  background: linear-gradient(125deg, #FFFFFF 0%, #F7F5FE 62%, #EEF3FF 100%);
+  background: linear-gradient(125deg, #FFFFFF 0%, #F8FBFF 55%, #EFF6FF 100%);
   border: 1px solid var(--ws-border);
   border-radius: var(--ws-radius-lg);
-  padding: 1.2rem 1.45rem;
+  padding: 1.25rem 1.5rem;
   margin-bottom: 1rem;
   box-shadow: var(--ws-shadow-sm);
   display: flex;
@@ -249,27 +259,28 @@ section[data-testid="stSidebar"] div[role="radiogroup"] > label > div:first-chil
 
 .ws-hero-eyebrow {{
   font-size: 0.7rem;
-  font-weight: 700;
+  font-weight: 750;
   text-transform: uppercase;
   letter-spacing: 0.08em;
-  color: var(--ws-purple);
+  color: var(--ws-primary);
   margin-bottom: 0.25rem;
 }}
 
 .ws-hero-title {{
-  font-size: 1.55rem;
-  font-weight: 750;
+  font-size: 1.56rem;
+  font-weight: 780;
   letter-spacing: -0.025em;
-  color: var(--ws-text);
+  color: var(--ws-navy);
   margin: 0;
   line-height: 1.18;
 }}
 
 .ws-hero-subtitle {{
-  font-size: 0.88rem;
+  font-size: 0.9rem;
   color: var(--ws-text-secondary);
   margin-top: 0.28rem;
-  max-width: 680px;
+  max-width: 720px;
+  line-height: 1.45;
 }}
 
 .ws-hero-badges {{
@@ -286,14 +297,14 @@ section[data-testid="stSidebar"] div[role="radiogroup"] > label > div:first-chil
   align-items: baseline;
   justify-content: space-between;
   gap: 0.5rem;
-  margin: 1.15rem 0 0.62rem 0;
+  margin: 1.18rem 0 0.62rem 0;
 }}
 
 .ws-section-title {{
-  font-size: 1.02rem;
-  font-weight: 700;
+  font-size: 1.03rem;
+  font-weight: 720;
   letter-spacing: -0.015em;
-  color: var(--ws-text);
+  color: var(--ws-navy);
 }}
 
 .ws-section-sub {{
@@ -301,7 +312,7 @@ section[data-testid="stSidebar"] div[role="radiogroup"] > label > div:first-chil
   color: var(--ws-text-muted);
 }}
 
-/* Generic white card */
+/* Cards */
 .ws-card {{
   background: var(--ws-surface);
   border: 1px solid var(--ws-border);
@@ -312,7 +323,7 @@ section[data-testid="stSidebar"] div[role="radiogroup"] > label > div:first-chil
 }}
 
 .ws-card-soft {{
-  background: linear-gradient(180deg, #FFFFFF 0%, #FAF9FE 100%);
+  background: linear-gradient(180deg, #FFFFFF 0%, #F8FAFC 100%);
 }}
 
 /* KPI stat card */
@@ -339,15 +350,15 @@ section[data-testid="stSidebar"] div[role="radiogroup"] > label > div:first-chil
   left: 0;
   right: 0;
   height: 3px;
-  background: var(--ws-lavender);
+  background: var(--ws-sky);
 }}
 
-.ws-kpi.tone-purple::before {{ background: var(--ws-purple); }}
-.ws-kpi.tone-lavender::before {{ background: var(--ws-lavender); }}
-.ws-kpi.tone-blue::before {{ background: #6E93E6; }}
-.ws-kpi.tone-green::before {{ background: #3FA673; }}
-.ws-kpi.tone-pink::before {{ background: #D45E8B; }}
-.ws-kpi.tone-amber::before {{ background: #D49A2A; }}
+.ws-kpi.tone-purple::before {{ background: var(--ws-primary); }}
+.ws-kpi.tone-lavender::before {{ background: #60A5FA; }}
+.ws-kpi.tone-blue::before {{ background: var(--ws-primary); }}
+.ws-kpi.tone-green::before {{ background: #10B981; }}
+.ws-kpi.tone-pink::before {{ background: #E11D48; }}
+.ws-kpi.tone-amber::before {{ background: #D97706; }}
 
 .ws-kpi-top {{
   display: flex;
@@ -357,8 +368,8 @@ section[data-testid="stSidebar"] div[role="radiogroup"] > label > div:first-chil
 }}
 
 .ws-kpi-label {{
-  font-size: 0.73rem;
-  font-weight: 650;
+  font-size: 0.72rem;
+  font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.055em;
   color: var(--ws-text-muted);
@@ -366,32 +377,32 @@ section[data-testid="stSidebar"] div[role="radiogroup"] > label > div:first-chil
 
 .ws-kpi-value {{
   font-size: 1.48rem;
-  font-weight: 760;
+  font-weight: 780;
   letter-spacing: -0.025em;
-  color: var(--ws-text);
+  color: var(--ws-navy);
   line-height: 1.2;
   word-break: break-word;
 }}
 
 .ws-kpi-value.compact {{
-  font-size: 1.18rem;
+  font-size: 1.16rem;
 }}
 
 .ws-kpi-sub {{
-  font-size: 0.76rem;
+  font-size: 0.77rem;
   color: var(--ws-text-secondary);
-  line-height: 1.35;
+  line-height: 1.38;
 }}
 
-/* Status / provenance pill */
+/* Pills */
 .ws-pill {{
   display: inline-flex;
   align-items: center;
   gap: 0.32rem;
   padding: 0.22rem 0.62rem;
   border-radius: 999px;
-  font-size: 0.72rem;
-  font-weight: 650;
+  font-size: 0.71rem;
+  font-weight: 660;
   letter-spacing: 0.02em;
   line-height: 1.2;
   border: 1px solid transparent;
@@ -406,16 +417,10 @@ section[data-testid="stSidebar"] div[role="radiogroup"] > label > div:first-chil
   display: inline-block;
 }}
 
-.ws-pill.purple {{
-  background: var(--ws-whisper-lavender);
-  border-color: var(--ws-light-lavender);
-  color: var(--ws-purple);
-}}
-
-.ws-pill.blue {{
-  background: var(--ws-soft-blue);
-  border-color: #CBD9FA;
-  color: var(--ws-soft-blue-ink);
+.ws-pill.purple, .ws-pill.blue {{
+  background: var(--ws-primary-soft);
+  border-color: var(--ws-primary-border);
+  color: var(--ws-sky-ink);
 }}
 
 .ws-pill.green {{
@@ -442,36 +447,32 @@ section[data-testid="stSidebar"] div[role="radiogroup"] > label > div:first-chil
   color: var(--ws-text-secondary);
 }}
 
-/* Callout banners */
+/* Callouts */
 .ws-callout {{
   border-radius: var(--ws-radius-md);
-  padding: 0.82rem 1rem;
+  padding: 0.85rem 1.02rem;
   margin-bottom: 0.85rem;
   border: 1px solid var(--ws-border);
-  font-size: 0.85rem;
-  line-height: 1.48;
+  font-size: 0.86rem;
+  line-height: 1.5;
   color: var(--ws-text);
 }}
 
 .ws-callout-title {{
-  font-size: 0.74rem;
-  font-weight: 750;
+  font-size: 0.73rem;
+  font-weight: 760;
   text-transform: uppercase;
   letter-spacing: 0.055em;
-  margin-bottom: 0.22rem;
+  margin-bottom: 0.24rem;
 }}
 
-.ws-callout.blue {{
-  background: var(--ws-soft-blue);
-  border-color: #CEDCFA;
+.ws-callout.blue, .ws-callout.purple {{
+  background: var(--ws-primary-soft);
+  border-color: var(--ws-primary-border);
 }}
-.ws-callout.blue .ws-callout-title {{ color: var(--ws-soft-blue-ink); }}
-
-.ws-callout.purple {{
-  background: var(--ws-whisper-lavender);
-  border-color: var(--ws-light-lavender);
+.ws-callout.blue .ws-callout-title, .ws-callout.purple .ws-callout-title {{
+  color: var(--ws-sky-ink);
 }}
-.ws-callout.purple .ws-callout-title {{ color: var(--ws-purple); }}
 
 .ws-callout.green {{
   background: var(--ws-green-soft);
@@ -491,10 +492,10 @@ section[data-testid="stSidebar"] div[role="radiogroup"] > label > div:first-chil
 }}
 .ws-callout.amber .ws-callout-title {{ color: var(--ws-amber-ink); }}
 
-/* Hardware capability grid */
+/* Key/value grid */
 .ws-kv-grid {{
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
   gap: 0.65rem;
 }}
 
@@ -506,8 +507,8 @@ section[data-testid="stSidebar"] div[role="radiogroup"] > label > div:first-chil
 }}
 
 .ws-kv-key {{
-  font-size: 0.7rem;
-  font-weight: 650;
+  font-size: 0.69rem;
+  font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.045em;
   color: var(--ws-text-muted);
@@ -515,45 +516,37 @@ section[data-testid="stSidebar"] div[role="radiogroup"] > label > div:first-chil
 }}
 
 .ws-kv-val {{
-  font-size: 0.86rem;
-  font-weight: 620;
-  color: var(--ws-text);
+  font-size: 0.87rem;
+  font-weight: 640;
+  color: var(--ws-navy);
   word-break: break-word;
 }}
 
-/* Alert metadata strip */
-.ws-meta-grid {{
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-  gap: 0.55rem;
-  margin-bottom: 0.7rem;
-}}
-
-/* Empty state card */
+/* Empty state */
 .ws-empty {{
   background: var(--ws-surface);
   border: 1px dashed var(--ws-border-strong);
   border-radius: var(--ws-radius-md);
-  padding: 1.5rem 1.2rem;
+  padding: 1.55rem 1.2rem;
   text-align: center;
   margin-bottom: 0.85rem;
 }}
 
 .ws-empty-title {{
-  font-size: 0.94rem;
-  font-weight: 700;
-  color: var(--ws-text);
+  font-size: 0.95rem;
+  font-weight: 720;
+  color: var(--ws-navy);
 }}
 
 .ws-empty-desc {{
-  font-size: 0.82rem;
+  font-size: 0.83rem;
   color: var(--ws-text-muted);
   margin-top: 0.25rem;
 }}
 
 /* Sign-in card */
 .ws-login-header {{
-  background: linear-gradient(135deg, #FFFFFF 0%, #F3EFFF 58%, #EAF0FF 100%);
+  background: linear-gradient(135deg, #FFFFFF 0%, #F0F6FF 55%, #DBEAFE 100%);
   border: 1px solid var(--ws-border);
   border-radius: var(--ws-radius-lg) var(--ws-radius-lg) 0 0;
   padding: 1.6rem 1.5rem 1.25rem 1.5rem;
@@ -562,27 +555,27 @@ section[data-testid="stSidebar"] div[role="radiogroup"] > label > div:first-chil
 }}
 
 .ws-login-badge {{
-  width: 50px;
-  height: 50px;
+  width: 52px;
+  height: 52px;
   border-radius: 16px;
-  background: linear-gradient(135deg, var(--ws-purple), var(--ws-lavender));
+  background: linear-gradient(135deg, var(--ws-primary), var(--ws-sky));
   margin: 0 auto 0.85rem auto;
   display: flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 10px 22px rgba(91, 60, 196, 0.24);
+  box-shadow: 0 10px 24px rgba(37, 99, 235, 0.28);
 }}
 
 .ws-login-title {{
-  font-size: 1.45rem;
-  font-weight: 760;
+  font-size: 1.48rem;
+  font-weight: 780;
   letter-spacing: -0.02em;
-  color: var(--ws-text);
+  color: var(--ws-navy);
   margin: 0;
 }}
 
 .ws-login-sub {{
-  font-size: 0.85rem;
+  font-size: 0.86rem;
   color: var(--ws-text-secondary);
   margin-top: 0.3rem;
 }}
@@ -590,7 +583,7 @@ section[data-testid="stSidebar"] div[role="radiogroup"] > label > div:first-chil
 /* Footer */
 .ws-footer {{
   margin-top: 1.75rem;
-  padding: 0.9rem 1.15rem;
+  padding: 0.92rem 1.15rem;
   background: var(--ws-surface);
   border: 1px solid var(--ws-border);
   border-radius: var(--ws-radius-md);
@@ -604,9 +597,7 @@ section[data-testid="stSidebar"] div[role="radiogroup"] > label > div:first-chil
   line-height: 1.45;
 }}
 
-.ws-footer strong {{
-  color: var(--ws-text);
-}}
+.ws-footer strong {{ color: var(--ws-navy); }}
 
 /* Streamlit widget polish */
 div[data-testid="stForm"] {{
@@ -635,8 +626,8 @@ div[data-testid="stExpander"] {{
 
 div[data-testid="stExpander"] summary {{
   background: var(--ws-surface);
-  font-weight: 600;
-  color: var(--ws-text);
+  font-weight: 640;
+  color: var(--ws-navy);
 }}
 
 div[data-testid="stExpander"] summary:hover {{
@@ -652,34 +643,33 @@ div[data-testid="stDataFrame"] {{
 
 .stButton > button, div[data-testid="stFormSubmitButton"] > button {{
   border-radius: 10px;
-  font-weight: 600;
+  font-weight: 620;
   font-size: 0.85rem;
   border: 1px solid var(--ws-border-strong);
   background: var(--ws-surface);
-  color: var(--ws-purple);
-  padding: 0.48rem 0.95rem;
+  color: var(--ws-primary);
+  padding: 0.5rem 0.95rem;
   transition: all 0.15s ease;
 }}
 
 .stButton > button:hover, div[data-testid="stFormSubmitButton"] > button:hover {{
-  background: var(--ws-whisper-lavender);
-  border-color: var(--ws-lavender);
-  color: var(--ws-purple-hover);
+  background: var(--ws-primary-soft);
+  border-color: var(--ws-sky);
+  color: var(--ws-primary-hover);
 }}
 
 .stButton > button[kind="primary"], div[data-testid="stFormSubmitButton"] > button[kind="primary"] {{
-  background: linear-gradient(135deg, var(--ws-purple), var(--ws-lavender));
-  border-color: var(--ws-purple);
+  background: linear-gradient(135deg, var(--ws-primary), var(--ws-sky));
+  border-color: var(--ws-primary);
   color: #FFFFFF;
-  box-shadow: 0 4px 12px rgba(91, 60, 196, 0.22);
+  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.24);
 }}
 
 .stButton > button[kind="primary"]:hover, div[data-testid="stFormSubmitButton"] > button[kind="primary"]:hover {{
-  background: linear-gradient(135deg, var(--ws-purple-hover), var(--ws-purple));
+  background: linear-gradient(135deg, var(--ws-primary-hover), var(--ws-primary));
   color: #FFFFFF;
 }}
 
-/* Inputs */
 div[data-baseweb="input"] > div,
 div[data-baseweb="select"] > div {{
   border-radius: 10px !important;
@@ -689,33 +679,27 @@ div[data-baseweb="select"] > div {{
 
 div[data-baseweb="input"] > div:focus-within,
 div[data-baseweb="select"] > div:focus-within {{
-  border-color: var(--ws-lavender) !important;
-  box-shadow: 0 0 0 2px rgba(139, 117, 232, 0.18) !important;
+  border-color: var(--ws-sky) !important;
+  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.2) !important;
 }}
 
-/* Responsive adjustments */
+/* Mobile responsive */
 @media (max-width: 768px) {{
   .main .block-container {{
     padding-left: 0.9rem;
     padding-right: 0.9rem;
     padding-top: 1rem;
   }}
-  .ws-hero {{
-    padding: 1rem 1.05rem;
-  }}
-  .ws-hero-title {{
-    font-size: 1.28rem;
-  }}
-  .ws-kpi-value {{
-    font-size: 1.25rem;
-  }}
+  .ws-hero {{ padding: 1rem 1.05rem; }}
+  .ws-hero-title {{ font-size: 1.28rem; }}
+  .ws-kpi-value {{ font-size: 1.24rem; }}
 }}
 </style>
 """
 
 
 def inject_theme() -> None:
-    """Inject the Light Clinical SaaS CSS theme into the current Streamlit run."""
+    """Inject the Precision Blue SaaS CSS theme into the current Streamlit run."""
     st.markdown(APP_CSS, unsafe_allow_html=True)
 
 
@@ -727,11 +711,11 @@ def apply_clinical_plotly_layout(
     yaxis_title: str | None = None,
     height: int = 380,
 ) -> go.Figure:
-    """Apply consistent light clinical SaaS styling to a Plotly figure."""
+    """Apply consistent Precision Blue SaaS styling to a Plotly figure."""
     layout_kwargs: dict[str, object] = {
         "height": height,
         "paper_bgcolor": COLORS["surface"],
-        "plot_bgcolor": "#FCFBFF",
+        "plot_bgcolor": "#FAFCFF",
         "font": {"family": FONT_STACK, "color": COLORS["text_primary"], "size": 12},
         "margin": {"l": 48, "r": 24, "t": 54 if title else 24, "b": 46},
         "legend": {
@@ -745,7 +729,7 @@ def apply_clinical_plotly_layout(
         },
         "xaxis": {
             "showgrid": True,
-            "gridcolor": "#EEEAF7",
+            "gridcolor": "#E8EEF7",
             "zeroline": False,
             "linecolor": COLORS["border"],
             "title": {"text": xaxis_title, "font": {"size": 12, "color": COLORS["text_secondary"]}}
@@ -754,7 +738,7 @@ def apply_clinical_plotly_layout(
         },
         "yaxis": {
             "showgrid": True,
-            "gridcolor": "#EEEAF7",
+            "gridcolor": "#E8EEF7",
             "zeroline": False,
             "linecolor": COLORS["border"],
             "title": {"text": yaxis_title, "font": {"size": 12, "color": COLORS["text_secondary"]}}
@@ -763,7 +747,7 @@ def apply_clinical_plotly_layout(
         },
         "hoverlabel": {
             "bgcolor": COLORS["surface"],
-            "bordercolor": COLORS["light_lavender"],
+            "bordercolor": COLORS["primary_border"],
             "font": {"family": FONT_STACK, "color": COLORS["text_primary"], "size": 12},
         },
     }
@@ -772,7 +756,7 @@ def apply_clinical_plotly_layout(
             "text": title,
             "x": 0.0,
             "xanchor": "left",
-            "font": {"size": 14, "color": COLORS["text_primary"]},
+            "font": {"size": 14, "color": COLORS["navy"]},
         }
     fig.update_layout(**layout_kwargs)
     return fig
