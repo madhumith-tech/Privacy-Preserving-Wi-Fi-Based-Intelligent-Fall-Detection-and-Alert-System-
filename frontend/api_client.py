@@ -348,7 +348,12 @@ class WiFiSenseAPIClient:
         return self._delete(f"/hospitals/{hospital_id}")
 
     def search_osm_hospitals(
-        self, latitude: float, longitude: float, radius_meters: int = 5000
+        self,
+        latitude: float,
+        longitude: float,
+        radius_meters: int = 5000,
+        *,
+        consent_documented: bool = False,
     ) -> dict[str, Any]:
         return self._get(
             "/hospitals/search-osm",
@@ -356,6 +361,7 @@ class WiFiSenseAPIClient:
                 "latitude": latitude,
                 "longitude": longitude,
                 "radius_meters": radius_meters,
+                "consent_documented": str(bool(consent_documented)).lower(),
             },
         )
 

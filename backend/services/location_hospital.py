@@ -30,8 +30,28 @@ HOSPITAL_DISCIPLINE_NOTE = (
 )
 
 
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
 def _utc_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return _utc_now().isoformat()
+
+
+def default_stale_threshold_seconds() -> float:
+    raw = os.environ.get("WIFISENSE_LOCATION_STALE_SECONDS", "86400").strip()
+    try:
+        return max(1.0, float(raw))
+    except ValueError:
+        return 86400.0
+
+
+def overpass_trust_env() -> bool:
+    return os.environ.get("WIFISENSE_OVERPASS_TRUST_ENV", "false").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }
 
 
 def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -161,8 +181,24 @@ class LocationHospitalRepository:
         with self._connect() as conn:
             if pid:
                 conn.execute(
-                    "INSERT OR IGNORE INTO participants (participant_id, consent_recorded, created_at_utc) VALUES (?, ?, ?)",
+                    """
+                    INSERT INTO participants (participant_id, consent_recorded, created_at_utc)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT(participant_id) DO UPDATE SET
+                        consent_recorded = CASE
+                            WHEN excluded.consent_recorded = 1 THEN 1
+                            ELSE participants.consent_recorded
+                        END
+                    """,
                     (pid, int(consent_recorded), now),
+                )
+            if eid:
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO environments (environment_id, name, created_at_utc)
+                    VALUES (?, ?, ?)
+                    """,
+                    (eid, eid, now),
                 )
             conn.execute(
                 """
@@ -192,8 +228,37 @@ class LocationHospitalRepository:
             ).fetchone()
         return self._enrich_location(dict(row))
 
-    def _enrich_location(self, d: dict[str, Any], *, redact_coords: bool = False) -> dict[str, Any]:
+    def _enrich_location(
+        self,
+        d: dict[str, Any],
+        *,
+        redact_coords: bool = False,
+        stale_threshold_seconds: Optional[float] = None,
+        reference_time_utc: Optional[datetime] = None,
+    ) -> dict[str, Any]:
         out = dict(d)
+        threshold = (
+            max(1.0, float(stale_threshold_seconds))
+            if stale_threshold_seconds is not None
+            else default_stale_threshold_seconds()
+        )
+        now_dt = reference_time_utc or _utc_now()
+        age_seconds: Optional[float] = None
+        is_stale = True
+        try:
+            rec_dt = datetime.fromisoformat(str(out.get("recorded_at_utc") or ""))
+            if rec_dt.tzinfo is None:
+                rec_dt = rec_dt.replace(tzinfo=timezone.utc)
+            age_seconds = round(max(0.0, (now_dt - rec_dt.astimezone(timezone.utc)).total_seconds()), 1)
+            is_stale = age_seconds > threshold
+        except ValueError:
+            age_seconds = None
+            is_stale = True
+
+        out["age_seconds"] = age_seconds
+        out["stale_threshold_seconds"] = threshold
+        out["is_stale"] = is_stale
+
         if redact_coords:
             out["latitude"] = None
             out["longitude"] = None
@@ -214,6 +279,7 @@ class LocationHospitalRepository:
         limit: int = 50,
         actor: str = "system",
         redact_coords: bool = False,
+        stale_threshold_seconds: Optional[float] = None,
     ) -> list[dict[str, Any]]:
         with self._connect() as conn:
             if participant_id:
@@ -234,7 +300,62 @@ class LocationHospitalRepository:
                     target_id=participant_id or "all",
                     reason="authorized_location_read",
                 )
-            return [self._enrich_location(dict(r), redact_coords=redact_coords) for r in rows]
+            return [
+                self._enrich_location(
+                    dict(r),
+                    redact_coords=redact_coords,
+                    stale_threshold_seconds=stale_threshold_seconds,
+                )
+                for r in rows
+            ]
+
+    def get_latest_consented_location(
+        self,
+        participant_id: Optional[str],
+        *,
+        stale_threshold_seconds: Optional[float] = None,
+        actor: str = "system_notifier",
+    ) -> Optional[dict[str, Any]]:
+        """Return latest consented location record for a participant, else None.
+
+        Requires BOTH the location record AND participant record to carry explicit consent.
+        Logs authorized reads to `location_access_logs`.
+        """
+        pid = (participant_id or "").strip()
+        if not pid:
+            return None
+        with self._connect() as conn:
+            p_row = conn.execute(
+                "SELECT consent_recorded FROM participants WHERE participant_id = ?",
+                (pid,),
+            ).fetchone()
+            if p_row is None or not int(p_row["consent_recorded"]):
+                return None
+            row = conn.execute(
+                """
+                SELECT lr.*, e.name AS environment_name, e.description AS environment_description
+                FROM location_records lr
+                LEFT JOIN environments e ON e.environment_id = lr.environment_id
+                WHERE lr.participant_id = ? AND lr.consent_recorded = 1
+                ORDER BY lr.recorded_at_utc DESC
+                LIMIT 1
+                """,
+                (pid,),
+            ).fetchone()
+            if row is None:
+                return None
+            self._log_access(
+                conn,
+                actor=actor,
+                target_type="location_for_notification",
+                target_id=pid,
+                reason="authorized_guardian_notification",
+            )
+            return self._enrich_location(
+                dict(row),
+                redact_coords=False,
+                stale_threshold_seconds=stale_threshold_seconds,
+            )
 
     def delete_location(self, record_id: str, actor: str = "admin") -> bool:
         with self._connect() as conn:
@@ -367,42 +488,78 @@ def query_overpass_hospitals(
     longitude: float,
     radius_meters: int = 5000,
     timeout_seconds: float = 8.0,
+    *,
+    enabled: Optional[bool] = None,
+    consent_documented: bool = False,
+    coord_precision: int = 2,
+    trust_env: Optional[bool] = None,
+    transport: Optional[httpx.BaseTransport] = None,
 ) -> dict[str, Any]:
     """Optional read-only OpenStreetMap Overpass lookup.
 
-    Disabled by default unless WIFISENSE_ENABLE_OSM_HOSPITAL_LOOKUP=true.
+    Disabled by default unless explicitly enabled by admin setting / env AND
+    explicit user consent is documented. Sends only rounded coordinates.
     Never fabricates hospitals on error or when disabled.
     """
     validate_coordinates(latitude, longitude)
-    if not osm_lookup_enabled():
+    is_enabled = enabled if enabled is not None else osm_lookup_enabled()
+    if not is_enabled:
         return {
             "enabled": False,
+            "consent_required": False,
             "provider": "openstreetmap_overpass",
             "results": [],
             "message": (
                 "External OpenStreetMap hospital lookup is disabled by default for privacy. "
-                "Set WIFISENSE_ENABLE_OSM_HOSPITAL_LOOKUP=true in .env to enable it, or use "
-                "your verified local hospital directory / manual contact."
+                "Require an explicit admin opt-in setting (or WIFISENSE_ENABLE_OSM_HOSPITAL_LOOKUP=true) "
+                "plus documented consent before querying external servers."
             ),
             "disclaimer": HOSPITAL_DISCIPLINE_NOTE,
         }
 
+    if not consent_documented:
+        return {
+            "enabled": True,
+            "consent_required": True,
+            "provider": "openstreetmap_overpass",
+            "results": [],
+            "message": (
+                "Documented consent is required before sending rounded coordinates to "
+                "OpenStreetMap Overpass."
+            ),
+            "disclaimer": HOSPITAL_DISCIPLINE_NOTE,
+        }
+
+    precision = max(0, min(4, int(coord_precision)))
+    lat_q = round(float(latitude), precision)
+    lon_q = round(float(longitude), precision)
     radius = max(500, min(25000, int(radius_meters)))
+    use_proxy_env = overpass_trust_env() if trust_env is None else bool(trust_env)
     query = (
-        f"[out:json][timeout:8];"
-        f'(node["amenity"="hospital"](around:{radius},{latitude},{longitude});'
-        f'way["amenity"="hospital"](around:{radius},{latitude},{longitude}););'
+        f"[out:json][timeout:{max(1, int(round(timeout_seconds)))}];"
+        f'(node["amenity"="hospital"](around:{radius},{lat_q},{lon_q});'
+        f'way["amenity"="hospital"](around:{radius},{lat_q},{lon_q}););'
         f"out center 15;"
     )
     try:
-        with httpx.Client(timeout=timeout_seconds) as client:
+        client_kwargs: dict[str, Any] = {
+            "timeout": float(timeout_seconds),
+            "trust_env": use_proxy_env,
+        }
+        if transport is not None:
+            client_kwargs["transport"] = transport
+        with httpx.Client(**client_kwargs) as client:
             resp = client.post(overpass_endpoint(), data={"data": query})
             resp.raise_for_status()
             payload = resp.json()
     except Exception as exc:  # noqa: BLE001
         return {
             "enabled": True,
+            "consent_required": False,
             "provider": "openstreetmap_overpass",
+            "queried_latitude": lat_q,
+            "queried_longitude": lon_q,
+            "coord_precision": precision,
             "results": [],
             "message": f"External hospital lookup failed ({type(exc).__name__}). Use verified saved hospitals or call local emergency services directly.",
             "disclaimer": HOSPITAL_DISCIPLINE_NOTE,
@@ -431,7 +588,7 @@ def query_overpass_hospitals(
                 "phone": phone,
                 "latitude": lat,
                 "longitude": lon,
-                "distance_km": haversine_km(latitude, longitude, float(lat), float(lon))
+                "distance_km": haversine_km(lat_q, lon_q, float(lat), float(lon))
                 if (lat is not None and lon is not None)
                 else None,
                 "maps_url": build_maps_url(
@@ -447,10 +604,15 @@ def query_overpass_hospitals(
     results.sort(key=lambda x: (x["distance_km"] is None, x["distance_km"] or 0.0))
     return {
         "enabled": True,
+        "consent_required": False,
         "provider": "openstreetmap_overpass",
+        "queried_latitude": lat_q,
+        "queried_longitude": lon_q,
+        "coord_precision": precision,
+        "trust_env": use_proxy_env,
         "results": results,
         "message": (
-            f"Found {len(results)} OpenStreetMap hospital listing(s). "
+            f"Found {len(results)} OpenStreetMap hospital listing(s) near rounded ({lat_q}, {lon_q}). "
             "Verify phone/availability manually — Wi-FiSense does NOT contact hospitals."
         ),
         "disclaimer": HOSPITAL_DISCIPLINE_NOTE,

@@ -71,6 +71,11 @@ class SettingsUpdateRequest(BaseModel):
     retention_days: Optional[int] = Field(default=None, ge=1, le=3650)
     person_response_timeout_seconds: Optional[float] = Field(default=None, ge=5.0, le=3600.0)
     guardian_response_timeout_seconds: Optional[float] = Field(default=None, ge=10.0, le=7200.0)
+    location_stale_seconds: Optional[float] = Field(default=None, ge=1.0, le=2592000.0)
+    location_notify_include_coords: Optional[bool] = None
+    location_notify_precision_decimals: Optional[int] = Field(default=None, ge=0, le=4)
+    osm_lookup_enabled: Optional[bool] = None
+    osm_lookup_consent_recorded: Optional[bool] = None
 
 
 class GuardianCreateRequest(BaseModel):
@@ -536,6 +541,14 @@ def create_app(
             "retention_days": svc.retention_days,
             "person_response_timeout_seconds": svc.person_response_timeout_seconds,
             "guardian_response_timeout_seconds": svc.guardian_response_timeout_seconds,
+            "location": {
+                "stale_seconds": svc.location_stale_seconds,
+                "notify_include_coords": svc.location_notify_include_coords,
+                "notify_precision_decimals": svc.location_notify_precision_decimals,
+                "osm_lookup_enabled": svc.osm_lookup_enabled,
+                "osm_lookup_consent_recorded": svc.osm_lookup_consent_recorded,
+                "overpass_coord_precision": svc.osm_coord_precision,
+            },
             "notification_channel": svc.notifier.config.public_status(),
         }
         if user.get("role") == "admin":
@@ -751,6 +764,11 @@ def create_app(
             retention_days=req.retention_days,
             person_response_timeout_seconds=req.person_response_timeout_seconds,
             guardian_response_timeout_seconds=req.guardian_response_timeout_seconds,
+            location_stale_seconds=req.location_stale_seconds,
+            location_notify_include_coords=req.location_notify_include_coords,
+            location_notify_precision_decimals=req.location_notify_precision_decimals,
+            osm_lookup_enabled=req.osm_lookup_enabled,
+            osm_lookup_consent_recorded=req.osm_lookup_consent_recorded,
             actor=str(user["sub"]),
         )
         svc.repo.add_log(
@@ -1034,16 +1052,24 @@ def create_app(
     def list_locations(
         participant_id: Optional[str] = None,
         limit: int = 50,
+        stale_threshold_seconds: Optional[float] = None,
         user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
         redact = user.get("role") not in {"admin", "reviewer"}
+        effective_stale = (
+            max(1.0, float(stale_threshold_seconds))
+            if stale_threshold_seconds is not None
+            else svc.location_stale_seconds
+        )
         return {
+            "stale_threshold_seconds": effective_stale,
             "locations": svc.loc_repo.list_locations(
                 participant_id=participant_id,
                 limit=limit,
                 actor=str(user["sub"]),
                 redact_coords=redact,
-            )
+                stale_threshold_seconds=effective_stale,
+            ),
         }
 
     @app.post("/locations")
@@ -1089,10 +1115,7 @@ def create_app(
         ref_lon: Optional[float] = None,
         user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
-        from backend.services.location_hospital import (
-            HOSPITAL_DISCIPLINE_NOTE,
-            osm_lookup_enabled,
-        )
+        from backend.services.location_hospital import HOSPITAL_DISCIPLINE_NOTE
 
         try:
             items = svc.loc_repo.list_hospitals(ref_lat=ref_lat, ref_lon=ref_lon)
@@ -1100,7 +1123,8 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {
             "hospitals": items,
-            "osm_lookup_enabled": osm_lookup_enabled(),
+            "osm_lookup_enabled": svc.osm_lookup_enabled,
+            "osm_lookup_consent_recorded": svc.osm_lookup_consent_recorded,
             "disclaimer": HOSPITAL_DISCIPLINE_NOTE,
         }
 
@@ -1138,16 +1162,31 @@ def create_app(
         latitude: float,
         longitude: float,
         radius_meters: int = 5000,
+        consent_documented: bool = False,
         user: dict[str, Any] = Depends(require_roles("admin", "reviewer")),
     ) -> dict[str, Any]:
         from backend.services.location_hospital import query_overpass_hospitals
 
+        effective_consent = bool(consent_documented and svc.osm_lookup_consent_recorded)
         try:
-            return query_overpass_hospitals(
+            res = query_overpass_hospitals(
                 latitude=latitude,
                 longitude=longitude,
                 radius_meters=radius_meters,
+                enabled=svc.osm_lookup_enabled,
+                consent_documented=effective_consent,
+                coord_precision=svc.osm_coord_precision,
             )
+            svc.repo.add_log(
+                "osm_hospital_lookup",
+                actor=str(user["sub"]),
+                details={
+                    "enabled": bool(svc.osm_lookup_enabled),
+                    "consent_documented": effective_consent,
+                    "result_count": len(res.get("results", [])),
+                },
+            )
+            return res
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 

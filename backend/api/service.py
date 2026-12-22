@@ -25,7 +25,11 @@ from backend.alerts.notifier import (
 )
 from backend.database.emergency_repo import EmergencyRepository
 from backend.database.repository import DatabaseRepository, utc_now_iso
-from backend.services.location_hospital import LocationHospitalRepository
+from backend.services.location_hospital import (
+    LocationHospitalRepository,
+    default_stale_threshold_seconds,
+    osm_lookup_enabled,
+)
 from backend.features.config import FeatureConfig
 from backend.features.extractor import CSIFeatureExtractor
 from backend.hardware.file_playback import FilePlaybackAdapter
@@ -141,6 +145,20 @@ class PipelineService:
         self.public_dashboard_url: str = os.environ.get(
             "WIFISENSE_PUBLIC_DASHBOARD_URL", "http://127.0.0.1:8501"
         ).rstrip("/")
+        self.location_stale_seconds: float = default_stale_threshold_seconds()
+        self.location_notify_include_coords: bool = os.environ.get(
+            "WIFISENSE_LOCATION_NOTIFY_INCLUDE_COORDS", "false"
+        ).strip().lower() in {"1", "true", "yes"}
+        self.location_notify_precision_decimals: int = max(
+            0, min(4, int(os.environ.get("WIFISENSE_LOCATION_NOTIFY_PRECISION_DECIMALS", "2")))
+        )
+        self.osm_lookup_enabled: bool = osm_lookup_enabled()
+        self.osm_lookup_consent_recorded: bool = os.environ.get(
+            "WIFISENSE_OSM_LOOKUP_CONSENT_RECORDED", "false"
+        ).strip().lower() in {"1", "true", "yes"}
+        self.osm_coord_precision: int = max(
+            0, min(4, int(os.environ.get("WIFISENSE_OVERPASS_COORD_PRECISION", "2")))
+        )
         self.settings_path: Path = self.datasets_dir / "runtime_settings.json"
         self._load_persisted_settings()
 
@@ -246,6 +264,20 @@ class PipelineService:
             val = float(data["guardian_response_timeout_seconds"])
             if 10.0 <= val <= 7200.0:
                 self.guardian_response_timeout_seconds = val
+        if "location_stale_seconds" in data:
+            val = float(data["location_stale_seconds"])
+            if 1.0 <= val <= 2592000.0:
+                self.location_stale_seconds = val
+        if "location_notify_include_coords" in data:
+            self.location_notify_include_coords = bool(data["location_notify_include_coords"])
+        if "location_notify_precision_decimals" in data:
+            dec = int(data["location_notify_precision_decimals"])
+            if 0 <= dec <= 4:
+                self.location_notify_precision_decimals = dec
+        if "osm_lookup_enabled" in data:
+            self.osm_lookup_enabled = bool(data["osm_lookup_enabled"])
+        if "osm_lookup_consent_recorded" in data:
+            self.osm_lookup_consent_recorded = bool(data["osm_lookup_consent_recorded"])
 
     def update_runtime_settings(
         self,
@@ -256,6 +288,11 @@ class PipelineService:
         retention_days: Optional[int] = None,
         person_response_timeout_seconds: Optional[float] = None,
         guardian_response_timeout_seconds: Optional[float] = None,
+        location_stale_seconds: Optional[float] = None,
+        location_notify_include_coords: Optional[bool] = None,
+        location_notify_precision_decimals: Optional[int] = None,
+        osm_lookup_enabled: Optional[bool] = None,
+        osm_lookup_consent_recorded: Optional[bool] = None,
         actor: str = "admin",
     ) -> None:
         """Apply validated runtime settings in memory and persist atomically to disk."""
@@ -285,6 +322,18 @@ class PipelineService:
             self.person_response_timeout_seconds = float(person_response_timeout_seconds)
         if guardian_response_timeout_seconds is not None:
             self.guardian_response_timeout_seconds = float(guardian_response_timeout_seconds)
+        if location_stale_seconds is not None:
+            self.location_stale_seconds = max(1.0, float(location_stale_seconds))
+        if location_notify_include_coords is not None:
+            self.location_notify_include_coords = bool(location_notify_include_coords)
+        if location_notify_precision_decimals is not None:
+            self.location_notify_precision_decimals = max(
+                0, min(4, int(location_notify_precision_decimals))
+            )
+        if osm_lookup_enabled is not None:
+            self.osm_lookup_enabled = bool(osm_lookup_enabled)
+        if osm_lookup_consent_recorded is not None:
+            self.osm_lookup_consent_recorded = bool(osm_lookup_consent_recorded)
 
         persisted = {
             "duplicate_suppression_seconds": float(self.alert_cfg.duplicate_suppression_seconds),
@@ -293,6 +342,11 @@ class PipelineService:
             "retention_days": int(self.retention_days),
             "person_response_timeout_seconds": float(self.person_response_timeout_seconds),
             "guardian_response_timeout_seconds": float(self.guardian_response_timeout_seconds),
+            "location_stale_seconds": float(self.location_stale_seconds),
+            "location_notify_include_coords": bool(self.location_notify_include_coords),
+            "location_notify_precision_decimals": int(self.location_notify_precision_decimals),
+            "osm_lookup_enabled": bool(self.osm_lookup_enabled),
+            "osm_lookup_consent_recorded": bool(self.osm_lookup_consent_recorded),
             "updated_at_utc": utc_now_iso(),
             "updated_by": actor,
         }
@@ -1066,6 +1120,43 @@ class PipelineService:
             return live_snap
 
     # --- Stages 5–7: Person Safety Confirmation, Guardians & SMTP Notifications ---
+    def _format_consented_notification_location(
+        self,
+        *,
+        participant_id: Optional[str],
+        actor: str,
+    ) -> tuple[bool, Optional[str]]:
+        """Resolve minimum-precision consented location summary for REAL authorized guardian alerts."""
+        loc = self.loc_repo.get_latest_consented_location(
+            participant_id,
+            stale_threshold_seconds=self.location_stale_seconds,
+            actor=actor,
+        )
+        if loc is None:
+            return False, None
+
+        parts: list[str] = []
+        room_label = loc.get("environment_name") or loc.get("environment_id")
+        if room_label:
+            parts.append(f"Room: {room_label}")
+        if loc.get("notes"):
+            parts.append(f"Address/Note: {loc['notes']}")
+        if (
+            self.location_notify_include_coords
+            and loc.get("location_type") == "gps"
+            and loc.get("latitude") is not None
+            and loc.get("longitude") is not None
+        ):
+            prec = int(self.location_notify_precision_decimals)
+            lat_r = round(float(loc["latitude"]), prec)
+            lon_r = round(float(loc["longitude"]), prec)
+            parts.append(f"Approx coords ({prec}dp): {lat_r}, {lon_r}")
+        if loc.get("is_stale"):
+            parts.append(f"STALE (age {loc.get('age_seconds')}s)")
+        if not parts:
+            parts.append(f"Source: {loc.get('location_type', 'consented')}")
+        return True, " | ".join(parts)
+
     def notify_guardians_for_event(
         self,
         event_id: str,
@@ -1194,6 +1285,10 @@ class PipelineService:
                 ttl_minutes=self.guardian_link_ttl_minutes,
             )
             response_url = f"{self.public_dashboard_url}/?guardian_token={raw_tok}"
+            include_loc, loc_text = self._format_consented_notification_location(
+                participant_id=ev.get("participant_id"),
+                actor=actor,
+            )
             subj, body = build_guardian_alert_email(
                 event_id=event_id,
                 participant_id=ev.get("participant_id"),
@@ -1204,6 +1299,8 @@ class PipelineService:
                 created_at_utc=ev["created_at_utc"],
                 response_url=response_url,
                 trigger_reason=trigger_reason,
+                include_location=include_loc,
+                location_text=loc_text,
             )
             self.emergency_repo.update_notification_log(
                 log_row["notification_id"], status="sending", attempt_count=0

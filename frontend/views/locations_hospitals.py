@@ -80,6 +80,8 @@ def render_locations_hospitals(client: WiFiSenseAPIClient, role: str) -> None:
                 "Longitude": "REDACTED" if r.get("coordinates_redacted") else r.get("longitude"),
                 "Consent": bool(r.get("consent_recorded")),
                 "Source": r.get("source_label"),
+                "Stale": "STALE" if r.get("is_stale") else "FRESH",
+                "Age (s)": r.get("age_seconds"),
                 "Map Link": r.get("maps_url") or "—",
                 "Recorded (UTC)": r.get("recorded_at_utc"),
             }
@@ -209,9 +211,19 @@ def render_locations_hospitals(client: WiFiSenseAPIClient, role: str) -> None:
                 o_lon = st.number_input("Search Longitude", value=77.5946, format="%.5f")
             with o3:
                 o_rad = st.number_input("Radius (m)", value=5000, min_value=500, max_value=25000, step=500)
+            o_consent = st.checkbox(
+                "Documented consent recorded for sending rounded coordinates to OpenStreetMap Overpass",
+                value=False,
+                key="osm_search_consent",
+            )
             if st.button("Search OpenStreetMap"):
                 try:
-                    res = client.search_osm_hospitals(float(o_lat), float(o_lon), int(o_rad))
+                    res = client.search_osm_hospitals(
+                        float(o_lat),
+                        float(o_lon),
+                        int(o_rad),
+                        consent_documented=o_consent,
+                    )
                     render_callout("Lookup Result", str(res.get("message", "")), tone="blue")
                     if res.get("results"):
                         st.dataframe(pd.DataFrame(res["results"]), width="stretch")

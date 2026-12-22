@@ -225,14 +225,30 @@ def build_guardian_alert_email(
     created_at_utc: str,
     response_url: str,
     trigger_reason: str,
+    include_location: bool = False,
+    location_text: Optional[str] = None,
 ) -> tuple[str, str]:
-    """Build honest, clear, non-medical-diagnosis subject and body for guardian alert email."""
+    """Build honest, clear, non-medical-diagnosis subject and body for guardian alert email.
+
+    Location details are included ONLY when `include_location=True` AND `source_type == 'REAL'`
+    (caller must additionally verify explicit consent and authorized guardian recipient).
+    """
     person_label = participant_id or "Unassigned monitored individual"
     subject = f"[Wi-FiSense] Safety Check Needed ({person_label})"
+    can_share_location = bool(
+        include_location and str(source_type).upper() == "REAL" and (location_text or "").strip()
+    )
+    location_line = (
+        f"Consented Location: {location_text.strip()}\n"
+        if can_share_location
+        else "Consented Location: Not shared (explicit consent not recorded)\n"
+    )
     body = (
         "Wi-FiSense Research Prototype Notification\n"
         "------------------------------------------\n"
-        "NOTE: Wi-FiSense is NOT a medical or emergency device and cannot determine injury.\n\n"
+        f"Possible fall detected, please check on {person_label}.\n"
+        "NOTE: Wi-FiSense is NOT a medical or emergency device, cannot determine injury,\n"
+        "and does NOT claim or confirm that help or an ambulance was dispatched.\n\n"
         f"Event ID: {event_id}\n"
         f"Monitored Identifier: {person_label}\n"
         f"Data Source: {source_type}\n"
@@ -240,8 +256,7 @@ def build_guardian_alert_email(
         f"Person Safety Response: {person_response_status}\n"
         f"Trigger Reason: {trigger_reason}\n"
         f"Time (UTC): {created_at_utc}\n"
-        f"Configured Room / Location: {room_name}\n"
-        "GPS Location: Unavailable\n\n"
+        f"{location_line}\n"
         "NEXT STEPS:\n"
         "1. Try to check on or contact the person directly.\n"
         "2. Open the secure, expiring guardian response link below to record your decision:\n"
