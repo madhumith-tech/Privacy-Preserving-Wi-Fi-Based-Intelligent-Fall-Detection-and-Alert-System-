@@ -12,6 +12,7 @@ import socket
 import sys
 import threading
 import time
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -37,12 +38,16 @@ def map_st_secrets_to_env() -> None:
 
     for key in keys:
         val = secrets_obj[key]
-        if isinstance(key, str) and key.startswith("WIFISENSE_") and not isinstance(val, dict):
-            os.environ.setdefault(key, str(val))
-        elif key == "wifisense" and isinstance(val, dict):
+        if isinstance(key, str) and key.startswith("WIFISENSE_") and not isinstance(val, Mapping):
+            sval = str(val).strip()
+            if sval:
+                os.environ[key] = sval
+        elif key == "wifisense" and isinstance(val, Mapping):
             for sub_k, sub_v in val.items():
                 if isinstance(sub_k, str) and sub_k.startswith("WIFISENSE_"):
-                    os.environ.setdefault(sub_k, str(sub_v))
+                    sval = str(sub_v).strip()
+                    if sval:
+                        os.environ[sub_k] = sval
 
 
 def _pick_local_port(preferred: int = 8000) -> int:
@@ -120,6 +125,7 @@ def entrypoint() -> None:
     preferred_port = int(os.environ.get("WIFISENSE_API_PORT", "8000"))
     state = ensure_backend_running(preferred_port=preferred_port)
     if not state.get("ok") or not state.get("url"):
+        ensure_backend_running.clear()
         st.error(
             f"Unable to start Wi-FiSense backend service: {state.get('error', 'unknown error')}\n\n"
             "Check your `.streamlit/secrets.toml` or environment variables (see `.streamlit/secrets.toml.example`)."
