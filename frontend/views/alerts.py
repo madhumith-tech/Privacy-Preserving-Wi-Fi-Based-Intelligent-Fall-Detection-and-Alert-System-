@@ -94,31 +94,6 @@ def render_alerts(client: WiFiSenseAPIClient, role: str) -> None:
         ),
     )
 
-    if can_review:
-        render_section_header(
-            "Reviewer CSV Downloads",
-            "Sanitized in-memory exports (excludes secrets, guardian contacts, and location data)",
-        )
-        dcols = st.columns(4)
-        for col, (exp_name, filename) in zip(
-            dcols,
-            [
-                ("alerts", "alerts.csv"),
-                ("events", "events.csv"),
-                ("reviews", "reviews.csv"),
-                ("replay_sessions", "replay_sessions.csv"),
-            ],
-        ):
-            with col:
-                st.download_button(
-                    label=f"Download {filename}",
-                    data=lambda name=exp_name: client.download_export_csv(name),
-                    file_name=filename,
-                    mime="text/csv",
-                    key=f"dl_csv_{exp_name}",
-                    on_click="ignore",
-                )
-
     render_section_header("Alert Queue", f"{len(alerts)} alert(s) returned by backend")
     if not alerts:
         render_empty_state(

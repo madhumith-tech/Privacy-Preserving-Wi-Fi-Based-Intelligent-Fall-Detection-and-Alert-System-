@@ -35,12 +35,6 @@ class WiFiSenseAPIClient:
             resp.raise_for_status()
             return resp.json()
 
-    def _get_bytes(self, path: str, params: Optional[dict[str, Any]] = None) -> bytes:
-        with self._client() as client:
-            resp = client.get(f"{self.base_url}{path}", params=params, headers=self._headers())
-            resp.raise_for_status()
-            return resp.content
-
     def _post(self, path: str, json_body: Optional[dict[str, Any]] = None) -> dict[str, Any]:
         with self._client() as client:
             resp = client.post(
@@ -400,6 +394,3 @@ class WiFiSenseAPIClient:
         if admin_otp_code:
             body["admin_otp_code"] = admin_otp_code
         return self._post(f"/users/{username}/2fa/disable", body)
-
-    def download_export_csv(self, export_name: str) -> bytes:
-        return self._get_bytes(f"/exports/{export_name}.csv")
