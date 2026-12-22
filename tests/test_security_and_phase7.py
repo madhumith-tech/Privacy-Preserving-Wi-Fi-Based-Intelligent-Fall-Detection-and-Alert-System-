@@ -25,6 +25,7 @@ def _make_client_and_users(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("WIFISENSE_ADMIN_USER", "admin1")
     monkeypatch.setenv("WIFISENSE_ADMIN_PASSWORD", "AdminPass!123")
     monkeypatch.setenv("WIFISENSE_SECRET_KEY", "phase7_test_secret_key_32_bytes_plus")
+    monkeypatch.setenv("WIFISENSE_TOTP_ENCRYPTION_KEY", "phase7_test_totp_key_distinct_32_bytes")
     monkeypatch.setenv("WIFISENSE_MAX_LOGIN_ATTEMPTS", "3")
     monkeypatch.setenv("WIFISENSE_LOCKOUT_SECONDS", "30")
 

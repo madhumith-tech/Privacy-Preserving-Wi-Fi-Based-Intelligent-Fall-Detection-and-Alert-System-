@@ -1,7 +1,7 @@
-"""Pure-stdlib RFC 6238 TOTP two-factor authentication with authenticated encryption at rest.
+"""RFC 6238 TOTP two-factor authentication with AES-256-GCM encryption and Argon2id recovery codes.
 
-Zero external dependencies required. Plaintext TOTP secrets, OTP codes, and recovery
-codes are NEVER stored in SQLite and NEVER logged.
+Plaintext TOTP secrets, OTP codes, recovery codes, and encryption keys are NEVER stored in SQLite
+and NEVER logged.
 """
 
 from __future__ import annotations
@@ -15,6 +15,16 @@ import time
 from typing import Optional
 from urllib.parse import quote
 
+from argon2 import PasswordHasher
+from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+_RECOVERY_HASHER = PasswordHasher()
+_TOTP_GCM_AAD = b"wifisense:totp:secret:v2"
+
 
 def generate_totp_secret(num_bytes: int = 20) -> str:
     """Generate a random RFC 4648 Base32 TOTP secret (unpadded uppercase)."""
@@ -27,7 +37,13 @@ def _b32decode_padded(secret: str) -> bytes:
     return base64.b32decode(cleaned + pad, casefold=True)
 
 
-def compute_totp(secret: str, *, for_time: Optional[float] = None, step_seconds: int = 30, digits: int = 6) -> tuple[str, int]:
+def compute_totp(
+    secret: str,
+    *,
+    for_time: Optional[float] = None,
+    step_seconds: int = 30,
+    digits: int = 6,
+) -> tuple[str, int]:
     """Compute RFC 6238 HMAC-SHA1 TOTP code and time-step index."""
     ts = time.time() if for_time is None else float(for_time)
     step = int(ts // step_seconds)
@@ -36,7 +52,7 @@ def compute_totp(secret: str, *, for_time: Optional[float] = None, step_seconds:
     digest = hmac.new(key, counter, hashlib.sha1).digest()
     offset = digest[-1] & 0x0F
     code_int = struct.unpack(">I", digest[offset : offset + 4])[0] & 0x7FFFFFFF
-    code = str(code_int % (10 ** digits)).zfill(digits)
+    code = str(code_int % (10**digits)).zfill(digits)
     return code, step
 
 
@@ -84,8 +100,20 @@ def build_otpauth_uri(secret: str, username: str, issuer: str = "Wi-FiSense") ->
     )
 
 
-def _derive_stream(enc_key: bytes, nonce: bytes, length: int) -> bytes:
-    """Derive a deterministic keystream using HMAC-SHA256 in counter mode (stdlib only)."""
+def _derive_aes256_key(master_key: bytes) -> bytes:
+    """Derive a domain-separated 256-bit AES-GCM key from caller key material via HKDF-SHA256."""
+    if not master_key or len(master_key) < 16:
+        raise ValueError("Encryption key material must be at least 16 bytes.")
+    return HKDF(
+        algorithm=hashes.SHA256(),
+        length=32,
+        salt=b"wifisense-totp-gcm-salt-v2",
+        info=b"wifisense-totp-secret-aes-256-gcm",
+    ).derive(master_key)
+
+
+def _derive_legacy_v1_stream(enc_key: bytes, nonce: bytes, length: int) -> bytes:
+    """Legacy v1 HMAC-CTR keystream helper retained solely to decrypt v1 secrets for migration."""
     out = bytearray()
     counter = 0
     while len(out) < length:
@@ -96,36 +124,65 @@ def _derive_stream(enc_key: bytes, nonce: bytes, length: int) -> bytes:
 
 
 def encrypt_secret(plaintext: str, master_key: bytes) -> str:
-    """Encrypt a TOTP secret using HMAC-SHA256 CTR + Encrypt-then-MAC (format: v1:<b64>)."""
-    enc_key = hmac.new(master_key, b"wifisense-totp-enc-v1", hashlib.sha256).digest()
-    mac_key = hmac.new(master_key, b"wifisense-totp-mac-v1", hashlib.sha256).digest()
-    nonce = secrets.token_bytes(16)
-    pt = plaintext.encode("utf-8")
-    stream = _derive_stream(enc_key, nonce, len(pt))
-    ct = bytes(a ^ b for a, b in zip(pt, stream))
-    tag = hmac.new(mac_key, nonce + ct, hashlib.sha256).digest()
-    blob = base64.urlsafe_b64encode(nonce + ct + tag).decode("ascii")
-    return f"v1:{blob}"
+    """Encrypt a TOTP secret using AES-256-GCM with a random 96-bit nonce (format: v2:<b64>)."""
+    aes_key = _derive_aes256_key(master_key)
+    nonce = secrets.token_bytes(12)  # 96-bit random nonce
+    ct = AESGCM(aes_key).encrypt(nonce, plaintext.encode("utf-8"), _TOTP_GCM_AAD)
+    blob = base64.urlsafe_b64encode(nonce + ct).decode("ascii")
+    return f"v2:{blob}"
 
 
-def decrypt_secret(ciphertext: str, master_key: bytes) -> str:
-    """Decrypt and authenticate a v1-encrypted TOTP secret."""
+def decrypt_v1_secret(ciphertext: str, legacy_key: bytes) -> str:
+    """Decrypt and verify a legacy v1 HMAC-CTR+MAC ciphertext (for migration only)."""
     if not ciphertext or not ciphertext.startswith("v1:"):
-        raise ValueError("Unsupported encrypted secret format.")
-    raw = base64.urlsafe_b64decode(ciphertext[3:].encode("ascii"))
+        raise ValueError("Expected v1 encrypted secret prefix.")
+    try:
+        raw = base64.urlsafe_b64decode(ciphertext[3:].encode("ascii"))
+    except Exception as exc:  # noqa: BLE001
+        raise ValueError("Corrupt v1 encrypted secret encoding.") from exc
     if len(raw) < 16 + 32:
-        raise ValueError("Corrupt encrypted secret payload.")
+        raise ValueError("Corrupt v1 encrypted secret payload.")
     nonce = raw[:16]
     ct = raw[16:-32]
     tag = raw[-32:]
-    enc_key = hmac.new(master_key, b"wifisense-totp-enc-v1", hashlib.sha256).digest()
-    mac_key = hmac.new(master_key, b"wifisense-totp-mac-v1", hashlib.sha256).digest()
+    enc_key = hmac.new(legacy_key, b"wifisense-totp-enc-v1", hashlib.sha256).digest()
+    mac_key = hmac.new(legacy_key, b"wifisense-totp-mac-v1", hashlib.sha256).digest()
     expected_tag = hmac.new(mac_key, nonce + ct, hashlib.sha256).digest()
     if not hmac.compare_digest(tag, expected_tag):
-        raise ValueError("Encrypted TOTP secret failed integrity check (check WIFISENSE_SECRET_KEY).")
-    stream = _derive_stream(enc_key, nonce, len(ct))
+        raise ValueError("Legacy v1 TOTP secret failed integrity verification.")
+    stream = _derive_legacy_v1_stream(enc_key, nonce, len(ct))
     pt = bytes(a ^ b for a, b in zip(ct, stream))
     return pt.decode("utf-8")
+
+
+def decrypt_secret(ciphertext: str, master_key: bytes) -> str:
+    """Decrypt and authenticate an encrypted TOTP secret (v2 AES-256-GCM, or v1 legacy)."""
+    if not ciphertext:
+        raise ValueError("Empty encrypted secret payload.")
+    if ciphertext.startswith("v2:"):
+        try:
+            raw = base64.urlsafe_b64decode(ciphertext[3:].encode("ascii"))
+        except Exception as exc:  # noqa: BLE001
+            raise ValueError("Corrupt v2 encrypted secret encoding.") from exc
+        if len(raw) < 12 + 16:
+            raise ValueError("Corrupt v2 encrypted secret payload.")
+        nonce = raw[:12]
+        ct = raw[12:]
+        aes_key = _derive_aes256_key(master_key)
+        try:
+            pt = AESGCM(aes_key).decrypt(nonce, ct, _TOTP_GCM_AAD)
+        except InvalidTag as exc:
+            raise ValueError(
+                "Encrypted TOTP secret failed AES-256-GCM authentication (tampered data or wrong key)."
+            ) from exc
+        return pt.decode("utf-8")
+    if ciphertext.startswith("v1:"):
+        return decrypt_v1_secret(ciphertext, master_key)
+    raise ValueError("Unsupported encrypted secret format.")
+
+
+def is_legacy_secret_format(ciphertext: Optional[str]) -> bool:
+    return bool(ciphertext and str(ciphertext).startswith("v1:"))
 
 
 def generate_recovery_codes(count: int = 8) -> list[str]:
@@ -139,15 +196,32 @@ def generate_recovery_codes(count: int = 8) -> list[str]:
     return codes
 
 
+def normalize_recovery_code(code: str) -> str:
+    return "".join(ch for ch in str(code or "").upper() if ch.isalnum())
+
+
 def hash_recovery_code(code: str, salt: Optional[str] = None) -> tuple[str, str]:
-    """Normalize and SHA-256 hash a recovery code with a per-code random salt."""
-    normalized = "".join(ch for ch in code.upper() if ch.isalnum())
-    chosen_salt = salt or secrets.token_hex(16)
-    digest = hashlib.sha256(f"{chosen_salt}:{normalized}".encode("utf-8")).hexdigest()
-    return chosen_salt, digest
+    """Hash a normalized recovery code with Argon2id (returns ('argon2id', phc_hash))."""
+    normalized = normalize_recovery_code(code)
+    phc_hash = _RECOVERY_HASHER.hash(normalized)
+    return "argon2id", phc_hash
 
 
-def verify_recovery_code(code: str, salt: str, expected_sha256: str) -> bool:
-    """Verify a recovery code against its salted SHA-256 digest in constant time."""
-    _, digest = hash_recovery_code(code, salt=salt)
-    return hmac.compare_digest(digest, expected_sha256)
+def is_legacy_recovery_hash(expected_hash: str) -> bool:
+    return not str(expected_hash or "").startswith("$argon2")
+
+
+def verify_recovery_code(code: str, salt: str, expected_hash: str) -> bool:
+    """Verify a recovery code against Argon2id (preferred) or legacy salted SHA-256."""
+    normalized = normalize_recovery_code(code)
+    if not normalized or not expected_hash:
+        return False
+    if expected_hash.startswith("$argon2"):
+        try:
+            _RECOVERY_HASHER.verify(expected_hash, normalized)
+            return True
+        except (VerifyMismatchError, VerificationError, InvalidHashError):
+            return False
+    # Legacy salted SHA-256 transition fallback
+    legacy_digest = hashlib.sha256(f"{salt}:{normalized}".encode("utf-8")).hexdigest()
+    return hmac.compare_digest(legacy_digest, expected_hash)

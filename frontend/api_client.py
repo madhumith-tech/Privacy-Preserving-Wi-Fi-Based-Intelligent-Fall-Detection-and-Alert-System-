@@ -375,5 +375,16 @@ class WiFiSenseAPIClient:
     def totp_disable(self, otp_code: str) -> dict[str, Any]:
         return self._post("/auth/2fa/disable", {"otp_code": otp_code})
 
-    def admin_reset_user_2fa(self, username: str) -> dict[str, Any]:
-        return self._post(f"/users/{username}/2fa/disable", {})
+    def admin_reset_user_2fa(
+        self,
+        username: str,
+        *,
+        admin_password: Optional[str] = None,
+        admin_otp_code: Optional[str] = None,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {}
+        if admin_password:
+            body["admin_password"] = admin_password
+        if admin_otp_code:
+            body["admin_otp_code"] = admin_otp_code
+        return self._post(f"/users/{username}/2fa/disable", body)

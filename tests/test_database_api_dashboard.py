@@ -70,6 +70,7 @@ def test_end_to_end_replay_raises_and_reviews_alert_and_separates_real_fa(
     monkeypatch.setenv("WIFISENSE_ADMIN_USER", "e2e_admin")
     monkeypatch.setenv("WIFISENSE_ADMIN_PASSWORD", "E2EAdminPass!99")
     monkeypatch.setenv("WIFISENSE_SECRET_KEY", "test_secret_key_for_e2e_32_bytes_min")
+    monkeypatch.setenv("WIFISENSE_TOTP_ENCRYPTION_KEY", "test_totp_key_for_e2e_distinct_32b_min")
 
     datasets_dir = tmp_path / "datasets"
     datasets_dir.mkdir(parents=True, exist_ok=True)
@@ -142,6 +143,7 @@ def test_analytics_banners_upload_security_and_large_file_guard(
     monkeypatch.setenv("WIFISENSE_ADMIN_USER", "sec_admin")
     monkeypatch.setenv("WIFISENSE_ADMIN_PASSWORD", "SecAdminPass!99")
     monkeypatch.setenv("WIFISENSE_SECRET_KEY", "test_secret_key_for_sec_32_bytes_min")
+    monkeypatch.setenv("WIFISENSE_TOTP_ENCRYPTION_KEY", "test_totp_key_for_sec_distinct_32b_min")
 
     datasets_dir = tmp_path / "datasets"
     (datasets_dir / "raw").mkdir(parents=True, exist_ok=True)

@@ -55,6 +55,62 @@ def resolve_secret_key() -> tuple[bytes, bool]:
     )
 
 
+def _is_weak_key_material(val: str) -> bool:
+    """Reject placeholders, short secrets, or low-entropy repeated characters."""
+    if not val or "CHANGE_ME" in val.upper() or len(val) < 32:
+        return True
+    if len(set(val)) < 8:
+        return True
+    return False
+
+
+def resolve_totp_encryption_key() -> tuple[bytes, bool]:
+    """Load WIFISENSE_TOTP_ENCRYPTION_KEY from env, distinct from WIFISENSE_SECRET_KEY."""
+    env_val = os.environ.get("WIFISENSE_TOTP_ENCRYPTION_KEY", "").strip()
+    signing_val = os.environ.get("WIFISENSE_SECRET_KEY", "").strip()
+    if env_val:
+        if _is_weak_key_material(env_val):
+            raise RuntimeError(
+                "Refusing to start: WIFISENSE_TOTP_ENCRYPTION_KEY is weak or a placeholder "
+                "(must be >= 32 high-entropy characters, no 'CHANGE_ME')."
+            )
+        if signing_val and env_val == signing_val:
+            raise RuntimeError(
+                "Refusing to start: WIFISENSE_TOTP_ENCRYPTION_KEY must be distinct from "
+                "WIFISENSE_SECRET_KEY."
+            )
+        return env_val.encode("utf-8"), False
+
+    dev_mode = os.environ.get("WIFISENSE_DEV_MODE", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }
+    if dev_mode:
+        msg = (
+            "WARNING: WIFISENSE_TOTP_ENCRYPTION_KEY is missing; generating an ephemeral runtime "
+            "TOTP encryption key because WIFISENSE_DEV_MODE=true. Existing encrypted 2FA secrets "
+            "cannot be decrypted across restarts."
+        )
+        warnings.warn(msg, RuntimeWarning, stacklevel=2)
+        print(msg, file=sys.stderr, flush=True)
+        return secrets.token_bytes(32), True
+
+    raise RuntimeError(
+        "Refusing to start: WIFISENSE_TOTP_ENCRYPTION_KEY environment variable is required "
+        "(>= 32 chars, distinct from WIFISENSE_SECRET_KEY, no 'CHANGE_ME' placeholder). "
+        "Set WIFISENSE_DEV_MODE=true explicitly only for temporary local development."
+    )
+
+
+def resolve_totp_previous_encryption_key() -> Optional[bytes]:
+    """Optional previous TOTP encryption key used only during controlled key rotation."""
+    prev_val = os.environ.get("WIFISENSE_TOTP_PREVIOUS_ENCRYPTION_KEY", "").strip()
+    if not prev_val or "CHANGE_ME" in prev_val.upper():
+        return None
+    return prev_val.encode("utf-8")
+
+
 class TokenManager:
     """Issues and verifies expiring HMAC-SHA256 bearer tokens."""
 

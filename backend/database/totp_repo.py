@@ -16,6 +16,8 @@ from backend.api.totp import (
     generate_recovery_codes,
     generate_totp_secret,
     hash_recovery_code,
+    is_legacy_recovery_hash,
+    is_legacy_secret_format,
     verify_recovery_code,
     verify_totp,
 )
@@ -31,13 +33,134 @@ def _utc_iso(dt: Optional[datetime] = None) -> str:
 
 
 class TOTPRepository:
-    """Encrypted TOTP 2FA persistence (never stores or logs plaintext secrets or OTPs)."""
+    """Encrypted TOTP 2FA persistence (AES-256-GCM; never stores/logs plaintext secrets)."""
 
-    def __init__(self, db_path: str | Path, master_key: bytes, max_failures: int = 5, lockout_seconds: int = 60) -> None:
+    def __init__(
+        self,
+        db_path: str | Path,
+        master_key: bytes,
+        max_failures: int = 5,
+        lockout_seconds: int = 60,
+        legacy_keys: Optional[list[bytes]] = None,
+        migrate_on_init: bool = True,
+    ) -> None:
         self.db_path = init_database(db_path)
         self._master_key = master_key
         self._max_failures = max_failures
         self._lockout_seconds = lockout_seconds
+        self._legacy_keys = [k for k in (legacy_keys or []) if k]
+        if migrate_on_init:
+            self.migrate_legacy_secrets()
+
+    def record_audit_event(
+        self,
+        action: str,
+        actor: str,
+        *,
+        level: str = "INFO",
+        target: Optional[str] = None,
+        details: Optional[dict[str, Any]] = None,
+    ) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO logs (timestamp_utc, level, actor, action, target, details_json) VALUES (?, ?, ?, ?, ?, ?)",
+                (_utc_iso(), level, actor, action, target or actor, json.dumps(details or {})),
+            )
+
+    def _decrypt_for_user(
+        self,
+        ciphertext: str,
+    ) -> tuple[str, bool, Optional[str]]:
+        """Decrypt secret with master key or legacy keys without mutating DB yet."""
+        if not ciphertext:
+            raise ValueError("Empty encrypted TOTP secret.")
+        try:
+            plaintext = decrypt_secret(ciphertext, self._master_key)
+            needs_upgrade = is_legacy_secret_format(ciphertext)
+            return plaintext, needs_upgrade, ("v1" if needs_upgrade else None)
+        except ValueError:
+            for alt_key in self._legacy_keys:
+                try:
+                    plaintext = decrypt_secret(ciphertext, alt_key)
+                except ValueError:
+                    continue
+                fmt = "v1" if is_legacy_secret_format(ciphertext) else "v2_rotated_key"
+                return plaintext, True, fmt
+            raise
+
+    def _upgrade_secret_in_conn(
+        self,
+        conn: sqlite3.Connection,
+        username: str,
+        plaintext: str,
+        *,
+        from_format: str,
+    ) -> None:
+        upgraded = encrypt_secret(plaintext, self._master_key)
+        now = _utc_iso()
+        conn.execute(
+            "UPDATE user_2fa SET secret_ciphertext = ?, updated_at_utc = ? WHERE username = ?",
+            (upgraded, now, username),
+        )
+        self._log(
+            conn,
+            "totp_secret_migrated_v2",
+            actor="system",
+            details={"target_user": username, "from_format": from_format},
+        )
+
+    def _decrypt_with_migration(
+        self,
+        conn: sqlite3.Connection,
+        username: str,
+        ciphertext: str,
+    ) -> str:
+        """Decrypt secret (v2 or v1), re-encrypting legacy/rotated secrets into v2 AES-256-GCM."""
+        plaintext, needs_upgrade, from_fmt = self._decrypt_for_user(ciphertext)
+        if needs_upgrade:
+            self._upgrade_secret_in_conn(
+                conn, username, plaintext, from_format=from_fmt or "v1"
+            )
+        return plaintext
+
+    def migrate_legacy_secrets(self) -> dict[str, int]:
+        """Transparently migrate any v1: (or rotated-key) TOTP secrets to current v2: AES-256-GCM.
+
+        Fails safe: if an entry cannot be decrypted, leaves it unchanged, logs an error without
+        sensitive data, and reports `failed`.
+        """
+        migrated = 0
+        failed = 0
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT username, secret_ciphertext FROM user_2fa"
+            ).fetchall()
+            for row in rows:
+                uname = str(row["username"])
+                ct = str(row["secret_ciphertext"])
+                needs_check = is_legacy_secret_format(ct)
+                if not needs_check:
+                    # Also check if encrypted with an explicit previous rotation key.
+                    try:
+                        decrypt_secret(ct, self._master_key)
+                        continue
+                    except ValueError:
+                        needs_check = bool(self._legacy_keys)
+                        if not needs_check:
+                            continue
+                try:
+                    self._decrypt_with_migration(conn, uname, ct)
+                    migrated += 1
+                except ValueError:
+                    failed += 1
+                    self._log(
+                        conn,
+                        "totp_secret_migration_failed",
+                        actor="system",
+                        level="ERROR",
+                        details={"target_user": uname},
+                    )
+        return {"migrated": migrated, "failed": failed}
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -135,9 +258,24 @@ class TOTPRepository:
             ).fetchone()
             if row is None or not row["pending_setup"]:
                 raise ValueError("No pending 2FA setup found. Start setup first.")
-            secret = decrypt_secret(row["secret_ciphertext"], self._master_key)
+            try:
+                secret, needs_upgrade, from_fmt = self._decrypt_for_user(row["secret_ciphertext"])
+            except ValueError as exc:
+                self.record_audit_event(
+                    "totp_decryption_failed",
+                    actor=username,
+                    level="ERROR",
+                    details={"stage": "confirm_setup"},
+                )
+                raise ValueError("Encrypted TOTP setup could not be decrypted.") from exc
             matched_step = verify_totp(secret, otp_code, for_time=now_dt.timestamp())
             if matched_step is None:
+                self.record_audit_event(
+                    "totp_enable_failed",
+                    actor=username,
+                    level="WARNING",
+                    details={"reason": "invalid_code"},
+                )
                 raise ValueError("Invalid verification code. Please check your authenticator app.")
 
             recovery_codes = generate_recovery_codes(count=8)
@@ -151,9 +289,11 @@ class TOTPRepository:
                     """,
                     (username, salt, digest, now),
                 )
+            new_ct = encrypt_secret(secret, self._master_key) if needs_upgrade else row["secret_ciphertext"]
             conn.execute(
                 """
                 UPDATE user_2fa SET
+                    secret_ciphertext = ?,
                     is_enabled = 1,
                     pending_setup = 0,
                     last_verified_step = ?,
@@ -163,8 +303,15 @@ class TOTPRepository:
                     updated_at_utc = ?
                 WHERE username = ?
                 """,
-                (matched_step, now, now, username),
+                (new_ct, matched_step, now, now, username),
             )
+            if needs_upgrade:
+                self._log(
+                    conn,
+                    "totp_secret_migrated_v2",
+                    actor="system",
+                    details={"target_user": username, "from_format": from_fmt or "v1"},
+                )
             self._log(conn, "totp_enabled", actor=username)
         return {
             "username": username,
@@ -179,6 +326,7 @@ class TOTPRepository:
         *,
         otp_code: Optional[str] = None,
         recovery_code: Optional[str] = None,
+        window: int = 1,
     ) -> tuple[bool, str]:
         """Verify either a TOTP code (replay-protected) or unused recovery code with lockout."""
         now_dt = _utc_now()
@@ -193,18 +341,34 @@ class TOTPRepository:
 
             locked_until = row["locked_until_utc"]
             if locked_until and locked_until > now:
+                self._log(conn, "totp_locked_rejected", actor=username, level="WARNING")
                 return False, "locked"
 
             # Path 1: TOTP code
             if otp_code and str(otp_code).strip():
-                secret = decrypt_secret(row["secret_ciphertext"], self._master_key)
+                try:
+                    secret, needs_upgrade, from_fmt = self._decrypt_for_user(row["secret_ciphertext"])
+                except ValueError:
+                    self._log(
+                        conn,
+                        "totp_decryption_failed",
+                        actor=username,
+                        level="ERROR",
+                        details={"stage": "verify_challenge"},
+                    )
+                    return False, "decrypt_failed"
                 matched = verify_totp(
                     secret,
                     str(otp_code),
                     for_time=now_dt.timestamp(),
+                    window=window,
                     last_verified_step=row["last_verified_step"],
                 )
                 if matched is not None:
+                    if needs_upgrade:
+                        self._upgrade_secret_in_conn(
+                            conn, username, secret, from_format=from_fmt or "v1"
+                        )
                     conn.execute(
                         """
                         UPDATE user_2fa SET
@@ -224,15 +388,29 @@ class TOTPRepository:
                 ).fetchall()
                 for crow in codes:
                     if verify_recovery_code(str(recovery_code), crow["code_salt"], crow["code_sha256"]):
-                        conn.execute(
-                            "UPDATE user_2fa_recovery_codes SET used_at_utc = ? WHERE id = ?",
-                            (now, crow["id"]),
-                        )
+                        upgraded_from_sha256 = is_legacy_recovery_hash(crow["code_sha256"])
+                        if upgraded_from_sha256:
+                            new_salt, new_hash = hash_recovery_code(str(recovery_code))
+                            conn.execute(
+                                "UPDATE user_2fa_recovery_codes SET used_at_utc = ?, code_salt = ?, code_sha256 = ? WHERE id = ?",
+                                (now, new_salt, new_hash, crow["id"]),
+                            )
+                        else:
+                            conn.execute(
+                                "UPDATE user_2fa_recovery_codes SET used_at_utc = ? WHERE id = ?",
+                                (now, crow["id"]),
+                            )
                         conn.execute(
                             "UPDATE user_2fa SET failed_attempts = 0, locked_until_utc = NULL, updated_at_utc = ? WHERE username = ?",
                             (now, username),
                         )
-                        self._log(conn, "totp_recovery_code_used", actor=username, level="WARNING")
+                        self._log(
+                            conn,
+                            "totp_recovery_code_used",
+                            actor=username,
+                            level="WARNING",
+                            details={"upgraded_from_sha256": upgraded_from_sha256},
+                        )
                         return True, "recovery_code"
 
             # Failure -> increment counter and apply lockout
@@ -245,6 +423,14 @@ class TOTPRepository:
                 (failures, new_lock, now, username),
             )
             self._log(conn, "totp_failed", actor=username, level="WARNING", details={"locked": bool(new_lock)})
+            if new_lock:
+                self._log(
+                    conn,
+                    "totp_lockout",
+                    actor=username,
+                    level="WARNING",
+                    details={"failures": failures, "locked_until_utc": new_lock},
+                )
             return False, "locked" if new_lock else "invalid_code"
 
     def regenerate_recovery_codes(self, username: str) -> list[str]:
@@ -267,11 +453,26 @@ class TOTPRepository:
             self._log(conn, "totp_recovery_regenerated", actor=username, level="WARNING")
         return recovery_codes
 
-    def disable(self, username: str, actor: str) -> bool:
+    def disable(
+        self,
+        username: str,
+        actor: str,
+        *,
+        reason: str = "self_disable",
+        reauth_method: Optional[str] = None,
+    ) -> bool:
         with self._connect() as conn:
             conn.execute("DELETE FROM user_2fa_recovery_codes WHERE username = ?", (username,))
             cur = conn.execute("DELETE FROM user_2fa WHERE username = ?", (username,))
             deleted = cur.rowcount > 0
-            if deleted:
-                self._log(conn, "totp_disabled", actor=actor, level="WARNING", details={"target_user": username})
+            action = "totp_admin_reset" if reason == "admin_reset" else "totp_disabled"
+            details: dict[str, Any] = {
+                "target_user": username,
+                "reason": reason,
+                "was_enrolled": deleted,
+            }
+            if reauth_method:
+                details["reauth_method"] = reauth_method
+            if deleted or reason == "admin_reset":
+                self._log(conn, action, actor=actor, level="WARNING", details=details)
         return deleted

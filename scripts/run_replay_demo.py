@@ -26,6 +26,8 @@ def run_demo(keep_db_dir: Path | None = None) -> dict[str, object]:
         os.environ.setdefault("WIFISENSE_ADMIN_PASSWORD", "DemoAdmin!2026")
         if not os.environ.get("WIFISENSE_SECRET_KEY", "").strip():
             os.environ["WIFISENSE_SECRET_KEY"] = secrets.token_hex(32)
+        if not os.environ.get("WIFISENSE_TOTP_ENCRYPTION_KEY", "").strip():
+            os.environ["WIFISENSE_TOTP_ENCRYPTION_KEY"] = secrets.token_hex(32)
 
         app = create_app(
             db_path=work_dir / "demo.db",

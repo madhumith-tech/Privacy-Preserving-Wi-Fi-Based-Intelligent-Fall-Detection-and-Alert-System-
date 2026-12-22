@@ -20,6 +20,8 @@ from backend.api.security import (
     get_current_user,
     require_roles,
     resolve_secret_key,
+    resolve_totp_encryption_key,
+    resolve_totp_previous_encryption_key,
 )
 from backend.api.service import (
     MAX_UI_FILE_BYTES,
@@ -149,6 +151,11 @@ class TOTPVerifyRequest(BaseModel):
     otp_code: str = Field(..., min_length=4, max_length=16)
 
 
+class AdminReset2FARequest(BaseModel):
+    admin_password: Optional[str] = Field(default=None, min_length=1, max_length=128)
+    admin_otp_code: Optional[str] = Field(default=None, min_length=4, max_length=16)
+
+
 class LocationCreateRequest(BaseModel):
     location_type: str = Field(..., pattern="^(gps|configured_room|unknown)$")
     participant_id: Optional[str] = Field(default=None, max_length=64)
@@ -225,6 +232,14 @@ def create_app(
 
     app = FastAPI(title="Wi-FiSense API", version="0.9.0", docs_url=None, redoc_url=None, lifespan=lifespan)
     secret_key, ephemeral_secret = resolve_secret_key()
+    totp_key, ephemeral_totp_key = resolve_totp_encryption_key()
+    prev_totp_key = resolve_totp_previous_encryption_key()
+    legacy_totp_keys: list[bytes] = []
+    if prev_totp_key:
+        legacy_totp_keys.append(prev_totp_key)
+    # Retain previous bearer key solely to migrate existing pre-Stage-9 v1: secrets at startup.
+    legacy_totp_keys.append(secret_key)
+
     ttl_minutes = int(os.environ.get("WIFISENSE_TOKEN_TTL_MINUTES", "60"))
     max_attempts = int(os.environ.get("WIFISENSE_MAX_LOGIN_ATTEMPTS", "5"))
     lockout_s = float(os.environ.get("WIFISENSE_LOCKOUT_SECONDS", "60"))
@@ -238,9 +253,10 @@ def create_app(
     )
     app.state.totp_repo = TOTPRepository(
         db_path=resolved_db,
-        master_key=secret_key,
+        master_key=totp_key,
         max_failures=max_attempts,
         lockout_seconds=int(lockout_s),
+        legacy_keys=legacy_totp_keys,
     )
     if ephemeral_secret:
         svc.repo.add_log(
@@ -248,6 +264,13 @@ def create_app(
             actor="system",
             level="WARNING",
             details={"note": "Set WIFISENSE_SECRET_KEY in .env for persistent sessions."},
+        )
+    if ephemeral_totp_key:
+        svc.repo.add_log(
+            "ephemeral_totp_key_generated",
+            actor="system",
+            level="WARNING",
+            details={"note": "Set WIFISENSE_TOTP_ENCRYPTION_KEY in .env for persistent 2FA encryption."},
         )
 
     app.add_middleware(
@@ -1155,6 +1178,12 @@ def create_app(
         username = str(user["sub"])
         ok, reason = app.state.totp_repo.verify_challenge(username, otp_code=req.otp_code)
         if not ok:
+            svc.repo.add_log(
+                "totp_regenerate_failed",
+                actor=username,
+                level="WARNING",
+                details={"reason": reason},
+            )
             raise HTTPException(
                 status_code=401 if reason != "locked" else 429,
                 detail="Invalid authenticator code." if reason != "locked" else "Too many failed 2FA attempts.",
@@ -1170,20 +1199,88 @@ def create_app(
         username = str(user["sub"])
         ok, reason = app.state.totp_repo.verify_challenge(username, otp_code=req.otp_code)
         if not ok:
+            svc.repo.add_log(
+                "totp_disable_failed",
+                actor=username,
+                level="WARNING",
+                details={"reason": reason},
+            )
             raise HTTPException(
                 status_code=401 if reason != "locked" else 429,
                 detail="Invalid authenticator code." if reason != "locked" else "Too many failed 2FA attempts.",
             )
-        app.state.totp_repo.disable(username, actor=username)
+        app.state.totp_repo.disable(username, actor=username, reason="self_disable")
         return {"username": username, "is_enabled": False}
 
     @app.post("/users/{username}/2fa/disable")
     def admin_reset_user_2fa(
         username: str,
+        req: AdminReset2FARequest,
         user: dict[str, Any] = Depends(require_roles("admin")),
     ) -> dict[str, Any]:
-        disabled = app.state.totp_repo.disable(username, actor=str(user["sub"]))
-        return {"username": username, "disabled": disabled}
+        admin_username = str(user["sub"])
+        reauth_method: Optional[str] = None
+        if req.admin_password:
+            verified = svc.repo.verify_user(admin_username, req.admin_password)
+            if verified is None:
+                svc.repo.add_log(
+                    "totp_admin_reset_denied",
+                    actor=admin_username,
+                    level="WARNING",
+                    target=username,
+                    details={"reason": "invalid_admin_password"},
+                )
+                raise HTTPException(status_code=401, detail="Invalid administrator password.")
+            reauth_method = "admin_password"
+        elif req.admin_otp_code:
+            if not app.state.totp_repo.is_enabled(admin_username):
+                svc.repo.add_log(
+                    "totp_admin_reset_denied",
+                    actor=admin_username,
+                    level="WARNING",
+                    target=username,
+                    details={"reason": "admin_2fa_not_enabled"},
+                )
+                raise HTTPException(
+                    status_code=401,
+                    detail="Admin password is required (administrator 2FA is not enabled).",
+                )
+            ok, reason = app.state.totp_repo.verify_challenge(
+                admin_username, otp_code=req.admin_otp_code, window=0
+            )
+            if not ok:
+                svc.repo.add_log(
+                    "totp_admin_reset_denied",
+                    actor=admin_username,
+                    level="WARNING",
+                    target=username,
+                    details={"reason": reason},
+                )
+                raise HTTPException(
+                    status_code=429 if reason == "locked" else 401,
+                    detail="Too many failed 2FA attempts." if reason == "locked" else "Fresh authenticator code required.",
+                )
+            reauth_method = "admin_fresh_totp"
+        else:
+            svc.repo.add_log(
+                "totp_admin_reset_denied",
+                actor=admin_username,
+                level="WARNING",
+                target=username,
+                details={"reason": "missing_recent_reauth"},
+            )
+            raise HTTPException(
+                status_code=401,
+                detail="Recent administrator re-authentication required (provide admin_password or fresh admin_otp_code).",
+            )
+
+        disabled = app.state.totp_repo.disable(
+            username,
+            actor=admin_username,
+            reason="admin_reset",
+            reauth_method=reauth_method,
+        )
+        return {"username": username, "disabled": disabled, "reauth_method": reauth_method}
 
     @app.post("/users")
     def create_user(

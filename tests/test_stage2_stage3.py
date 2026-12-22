@@ -15,6 +15,7 @@ def _make_app_and_headers(tmp_path: Path, monkeypatch, models_dir: Path | str = 
     monkeypatch.setenv("WIFISENSE_ADMIN_USER", "s2_admin")
     monkeypatch.setenv("WIFISENSE_ADMIN_PASSWORD", "Stage2Admin!99")
     monkeypatch.setenv("WIFISENSE_SECRET_KEY", "stage2_test_secret_key_32_bytes_min")
+    monkeypatch.setenv("WIFISENSE_TOTP_ENCRYPTION_KEY", "stage2_test_totp_key_distinct_32bytes")
     ds = tmp_path / "datasets"
     ds.mkdir(parents=True, exist_ok=True)
     app = create_app(
