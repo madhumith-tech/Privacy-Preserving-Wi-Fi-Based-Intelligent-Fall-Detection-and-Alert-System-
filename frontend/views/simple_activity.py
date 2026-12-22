@@ -84,10 +84,10 @@ def render_simple_activity(client: WiFiSenseAPIClient, role: str) -> None:
                 f'{pill_html("Guardian: " + guard_st, "blue", dot=False)}'
                 f'{pill_html("Status: " + res_st, "green" if "Resolved" in res_st else "amber", dot=False)}'
                 f'</div>'
-                f'<div style="font-size:0.96rem;font-weight:700;color:#0F172A;margin-bottom:0.25rem;">'
+                f'<div style="font-size:0.96rem;font-weight:700;color:var(--ws-navy);margin-bottom:0.25rem;">'
                 f'{esc(ev.get("alert_text") or "Suspected fall: human check required")}'
                 f'</div>'
-                f'<div style="font-size:0.82rem;color:#475569;">'
+                f'<div style="font-size:0.82rem;color:var(--ws-text-secondary);">'
                 f'<strong>Room:</strong> {esc(room_name)} &bull; '
                 f'<strong>Time (UTC):</strong> <code>{esc(ev["created_at_utc"])}</code>'
                 f'</div>'
@@ -109,7 +109,7 @@ def render_simple_activity(client: WiFiSenseAPIClient, role: str) -> None:
                 "Session": s.get("session_id"),
                 "Room": s.get("environment_id") or "Not assigned",
                 "Started (UTC)": s.get("started_at_utc"),
-                "Frames": s.get("frame_count"),
+                "Updates": s.get("frame_count"),
             }
             for s in sessions[:30]
         ]

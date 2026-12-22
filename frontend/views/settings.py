@@ -9,12 +9,12 @@ from frontend.api_client import WiFiSenseAPIClient
 from frontend.components import (
     handle_view_error,
     render_callout,
-    render_empty_state,
     render_kpi_card,
     render_kv_grid,
     render_page_hero,
     render_section_header,
 )
+from frontend.views.totp_section import render_totp_account_section
 
 
 def _render_config_cards(cfg: dict) -> None:
@@ -95,11 +95,12 @@ def render_settings(client: WiFiSenseAPIClient, role: str) -> None:
         return
 
     render_page_hero(
-        eyebrow="Administration & Security",
-        title="Settings, Retention, Users & Audit Logs",
+        eyebrow="Configuration & Maintenance",
+        title="System Settings & Security",
         subtitle=(
-            "Inspect active runtime parameters, tune alert and verification thresholds, "
-            "run safe retention purges, create database backups, and review audit history."
+            "Inspect active runtime parameters, tune verification/location/OSM settings, "
+            "run retention purges, create SQLite backups, and manage your 2FA security. "
+            "Secrets live exclusively in .env."
         ),
         badges=[
             ("ADMIN ACCESS" if role == "admin" else "READ-ONLY", "purple" if role == "admin" else "neutral"),
@@ -110,99 +111,23 @@ def render_settings(client: WiFiSenseAPIClient, role: str) -> None:
     render_section_header("Active Runtime Configuration", "Effective values served by FastAPI")
     _render_config_cards(cfg)
 
-    # --- Optional TOTP Two-Factor Authentication (available to EVERY signed-in user) ---
-    render_section_header(
-        "Account Security (Optional Two-Factor Authentication)",
-        "Protect your account with a standard authenticator app (RFC 6238 TOTP)",
+    render_totp_account_section(
+        client,
+        key_prefix="adv_tfa",
+        heading="Account Security (Optional Two-Factor Authentication)",
+        subtitle="Protect your account with a standard authenticator app (RFC 6238 TOTP)",
     )
-    try:
-        tfa = client.totp_status()
-    except Exception as exc:  # noqa: BLE001
-        tfa = {"is_enabled": False, "pending_setup": False, "unused_recovery_codes": 0}
-        handle_view_error(exc)
-
-    with st.container(border=True):
-        if tfa.get("is_enabled"):
-            render_callout(
-                "2FA Enabled",
-                f"Two-factor authentication is ACTIVE on your account. "
-                f"Unused single-use recovery codes remaining: {tfa.get('unused_recovery_codes', 0)}.",
-                tone="green",
-            )
-            tc1, tc2 = st.columns(2)
-            with tc1:
-                with st.form("regen_recovery_form"):
-                    otp_r = st.text_input("Current 6-digit code to regenerate recovery codes", max_chars=8)
-                    if st.form_submit_button("Regenerate Recovery Codes"):
-                        try:
-                            res = client.totp_regenerate_recovery(otp_r)
-                            st.session_state["new_recovery_codes"] = res["recovery_codes"]
-                            st.rerun()
-                        except Exception as exc:  # noqa: BLE001
-                            handle_view_error(exc)
-            with tc2:
-                with st.form("disable_2fa_form"):
-                    otp_d = st.text_input("Current 6-digit code to disable 2FA", max_chars=8)
-                    if st.form_submit_button("Disable 2FA"):
-                        try:
-                            client.totp_disable(otp_d)
-                            st.session_state.pop("totp_setup_data", None)
-                            st.session_state.pop("new_recovery_codes", None)
-                            st.rerun()
-                        except Exception as exc:  # noqa: BLE001
-                            handle_view_error(exc)
-        else:
-            st.caption(
-                "Optional: Add an extra layer of sign-in protection using Google Authenticator, "
-                "Authy, 1Password, or Microsoft Authenticator. Secrets are encrypted at rest."
-            )
-            if st.button("Start 2FA Setup", key="btn_start_2fa"):
-                try:
-                    st.session_state["totp_setup_data"] = client.totp_setup()
-                    st.rerun()
-                except Exception as exc:  # noqa: BLE001
-                    handle_view_error(exc)
-
-            setup_data = st.session_state.get("totp_setup_data")
-            if setup_data:
-                render_callout(
-                    "Save Setup Key Now (Shown Once)",
-                    "Enter the manual key or otpauth URI into your authenticator app, then enter the 6-digit code below to activate.",
-                    tone="blue",
-                )
-                st.code(f"Manual Key: {setup_data['manual_secret']}\nURI: {setup_data['otpauth_uri']}")
-                with st.form("confirm_2fa_form"):
-                    otp_init = st.text_input("6-digit code from authenticator app", max_chars=8)
-                    if st.form_submit_button("Verify & Enable 2FA", type="primary"):
-                        try:
-                            en = client.totp_enable(otp_init)
-                            st.session_state.pop("totp_setup_data", None)
-                            st.session_state["new_recovery_codes"] = en["recovery_codes"]
-                            st.rerun()
-                        except Exception as exc:  # noqa: BLE001
-                            handle_view_error(exc)
-
-        rec_codes = st.session_state.get("new_recovery_codes")
-        if rec_codes:
-            render_callout(
-                "Save Your Single-Use Recovery Codes Now (Shown Once)",
-                "Each code works once if you lose access to your authenticator app. Store them securely offline.",
-                tone="amber",
-            )
-            st.code("\n".join(rec_codes))
-            if st.button("I Have Saved My Recovery Codes"):
-                st.session_state.pop("new_recovery_codes", None)
-                st.rerun()
 
     if role != "admin":
         render_callout(
             "Admin Role Required",
-            "Settings changes, retention purges, user management, and audit logs require admin role.",
+            "Updating runtime thresholds, retention purges, backups, and OSM lookup opt-ins require admin role.",
             tone="blue",
         )
         return
 
-    render_section_header("Update Thresholds, Timeouts & Retention", "Changes are persisted and logged to audit trail")
+    loc_cfg = cfg.get("location") or {}
+    render_section_header("Update Thresholds, Timeouts, Location & Retention", "Changes are persisted and logged to audit trail")
     with st.form("settings_form"):
         f1, f2 = st.columns(2)
         with f1:
@@ -222,6 +147,16 @@ def render_settings(client: WiFiSenseAPIClient, role: str) -> None:
                 min_value=5.0,
                 max_value=3600.0,
             )
+            loc_stale = st.number_input(
+                "Stale location threshold (s)",
+                value=float(loc_cfg.get("stale_seconds", 86400.0)),
+                min_value=1.0,
+                max_value=2592000.0,
+            )
+            notify_coords = st.checkbox(
+                "Include rounded GPS coordinates in consented REAL guardian emails",
+                value=bool(loc_cfg.get("notify_include_coords", False)),
+            )
         with f2:
             cool_s = st.number_input(
                 "Stage 2 cooldown (s)",
@@ -235,6 +170,20 @@ def render_settings(client: WiFiSenseAPIClient, role: str) -> None:
                 min_value=10.0,
                 max_value=7200.0,
             )
+            coord_dec = st.number_input(
+                "GPS rounding decimals (0–4)",
+                value=int(loc_cfg.get("notify_precision_decimals", 2)),
+                min_value=0,
+                max_value=4,
+            )
+            osm_en = st.checkbox(
+                "Enable external OpenStreetMap Overpass lookup (opt-in)",
+                value=bool(loc_cfg.get("osm_lookup_enabled", False)),
+            )
+            osm_cons = st.checkbox(
+                "Documented admin/user consent recorded for OSM lookup",
+                value=bool(loc_cfg.get("osm_lookup_consent_recorded", False)),
+            )
         if st.form_submit_button("Apply Settings", type="primary"):
             try:
                 client.update_settings(
@@ -245,6 +194,11 @@ def render_settings(client: WiFiSenseAPIClient, role: str) -> None:
                         "retention_days": int(ret_d),
                         "person_response_timeout_seconds": person_to,
                         "guardian_response_timeout_seconds": guardian_to,
+                        "location_stale_seconds": loc_stale,
+                        "location_notify_include_coords": notify_coords,
+                        "location_notify_precision_decimals": int(coord_dec),
+                        "osm_lookup_enabled": osm_en,
+                        "osm_lookup_consent_recorded": osm_cons,
                     }
                 )
                 render_callout("Settings Updated", "Settings updated, persisted, and logged.", tone="green")
@@ -306,39 +260,3 @@ def render_settings(client: WiFiSenseAPIClient, role: str) -> None:
                     )
                 except Exception as exc:  # noqa: BLE001
                     handle_view_error(exc)
-
-    render_section_header("Users (Admin Only)", "Argon2id hashed local RBAC accounts")
-    u_left, u_right = st.columns([1.4, 1.0])
-    with u_left:
-        if cfg.get("users"):
-            st.dataframe(pd.DataFrame(cfg["users"]), width="stretch")
-        else:
-            render_empty_state("no data", "No user records returned.")
-    with u_right:
-        with st.form("create_user_form"):
-            st.markdown("**Create User**")
-            new_u = st.text_input("Username")
-            new_pw = st.text_input("Password (min 8 chars)", type="password")
-            new_r = st.selectbox("Role", ["viewer", "reviewer", "admin"])
-            if st.form_submit_button("Create User", type="primary"):
-                try:
-                    client.create_user(new_u, new_pw, new_r)
-                    render_callout(
-                        "User Created",
-                        f"Created user {new_u} ({new_r}).",
-                        tone="green",
-                    )
-                    st.rerun()
-                except Exception as exc:  # noqa: BLE001
-                    handle_view_error(exc)
-
-    render_section_header("Audit Logs (Admin Only)", "Recent security & operational events")
-    try:
-        logs = client.logs()["logs"]
-    except Exception as exc:  # noqa: BLE001
-        handle_view_error(exc)
-        return
-    if not logs:
-        render_empty_state("no data", "No audit log entries found.")
-    else:
-        st.dataframe(pd.DataFrame(logs), width="stretch")

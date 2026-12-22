@@ -29,16 +29,19 @@ from frontend.components import (
 from frontend.theme import inject_theme
 from frontend.views.alerts import render_alerts
 from frontend.views.analytics import render_analytics
+from frontend.views.audit_logs import render_audit_logs
 from frontend.views.dataset import render_dataset
 from frontend.views.emergency import render_emergency_center, render_token_guardian_panel
-from frontend.views.guardians import render_guardians
 from frontend.views.live import render_live
-from frontend.views.locations_hospitals import render_locations_hospitals
 from frontend.views.models import render_models
 from frontend.views.overview import render_overview
 from frontend.views.settings import render_settings
 from frontend.views.simple_activity import render_simple_activity
+from frontend.views.simple_alerts import render_simple_alerts
+from frontend.views.simple_guardians import render_simple_guardians
 from frontend.views.simple_home import render_simple_home
+from frontend.views.simple_settings import render_simple_settings
+from frontend.views.users_guardians import render_users_and_guardians
 
 API_URL = os.environ.get("WIFISENSE_API_URL", "http://127.0.0.1:8000")
 
@@ -49,34 +52,33 @@ st.set_page_config(
 )
 
 
-def _render_simple_alerts(client: WiFiSenseAPIClient, role: str) -> None:
-    """Combined caregiver-friendly Alerts, Person Safety Check & Guardian Response page."""
-    tab_safety, tab_queue = st.tabs(["Safety Check & Guardian Response", "Alert Review Queue"])
-    with tab_safety:
-        render_emergency_center(client, role)
+def _render_advanced_alerts_and_reviews(client: WiFiSenseAPIClient, role: str) -> None:
+    """Combined Advanced View Section 3: Alert Queue & Person/Guardian Escalation."""
+    tab_queue, tab_em = st.tabs(["Alert Review Queue", "Person Confirmation & Guardian Panel"])
     with tab_queue:
         render_alerts(client, role)
+    with tab_em:
+        render_emergency_center(client, role)
 
 
 SIMPLE_PAGES = {
     "Home": render_simple_home,
-    "Alerts": _render_simple_alerts,
+    "Alerts": render_simple_alerts,
     "Activity": render_simple_activity,
-    "Guardians": render_guardians,
-    "Settings": render_settings,
+    "Guardians": render_simple_guardians,
+    "Settings": render_simple_settings,
 }
 
 NAV_PAGES = {
     "Overview": render_overview,
-    "Live": render_live,
-    "Safety & Guardian": render_emergency_center,
-    "Guardians": render_guardians,
-    "Location & Hospitals": render_locations_hospitals,
-    "Alerts": render_alerts,
+    "Live Monitoring": render_live,
+    "Alerts & Reviews": _render_advanced_alerts_and_reviews,
     "Analytics": render_analytics,
     "Dataset": render_dataset,
     "Models": render_models,
+    "Users & Guardians": render_users_and_guardians,
     "Settings": render_settings,
+    "Audit Logs": render_audit_logs,
 }
 
 # Re-export explicitly for test suites (tests/test_security_and_phase7.py imports _esc).

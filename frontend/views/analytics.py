@@ -91,7 +91,7 @@ def render_analytics(client: WiFiSenseAPIClient, role: str) -> None:
                         name="Accepted Acc",
                         x=p4_df["Model"],
                         y=p4_df["Accepted Acc"],
-                        marker_color="#6E93E6",
+                        marker_color=COLORS["success"],
                     )
                 )
                 fig.update_layout(barmode="group", yaxis_range=[0, 1.05])
@@ -167,7 +167,7 @@ def render_analytics(client: WiFiSenseAPIClient, role: str) -> None:
             if {"predicted_activity", "count", "source_type"}.issubset(dist_df.columns):
                 with st.container(border=True):
                     fig_d = go.Figure()
-                    palette = [COLORS["deep_purple"], COLORS["lavender"], "#6E93E6", "#4AA87A"]
+                    palette = [COLORS["primary"], COLORS["info"], COLORS["success"], COLORS["warning"]]
                     for i, stype in enumerate(sorted(dist_df["source_type"].astype(str).unique())):
                         sub = dist_df[dist_df["source_type"] == stype]
                         fig_d.add_trace(

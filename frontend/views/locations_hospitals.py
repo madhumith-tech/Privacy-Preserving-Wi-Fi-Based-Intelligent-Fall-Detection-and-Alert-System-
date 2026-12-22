@@ -142,8 +142,8 @@ def render_locations_hospitals(client: WiFiSenseAPIClient, role: str) -> None:
             maps_link = f'<a href="{esc(h["maps_url"])}" target="_blank">Open Map</a>' if h.get("maps_url") else "No map link"
             st.markdown(
                 f'<div class="ws-card">'
-                f'<div style="font-size:1rem;font-weight:720;color:#0F172A;">{esc(h["name"])}</div>'
-                f'<div style="font-size:0.84rem;color:#475569;margin-top:0.25rem;line-height:1.5;">'
+                f'<div style="font-size:1rem;font-weight:720;color:var(--ws-navy);">{esc(h["name"])}</div>'
+                f'<div style="font-size:0.84rem;color:var(--ws-text-secondary);margin-top:0.25rem;line-height:1.5;">'
                 f'<strong>Address:</strong> {esc(h.get("address") or "not provided")}<br/>'
                 f'<strong>Phone:</strong> {esc(h.get("phone") or "not provided")} &bull; '
                 f'<strong>Source:</strong> <code>{esc(h["source_label"])}</code> &bull; {maps_link}'

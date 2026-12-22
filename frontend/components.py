@@ -18,9 +18,9 @@ FOOTER_TEXT = (
 BRAND_SVG = (
     '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" '
     'xmlns="http://www.w3.org/2000/svg" aria-hidden="true">'
-    '<path d="M2 12C4.5 7 8 4.5 12 4.5C16 4.5 19.5 7 22 12" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round"/>'
-    '<path d="M5.5 15C7.2 11.7 9.4 10 12 10C14.6 10 16.8 11.7 18.5 15" stroke="#DCD2FF" stroke-width="2" stroke-linecap="round"/>'
-    '<circle cx="12" cy="18.2" r="2.1" fill="#FFFFFF"/>'
+    '<path d="M2 12C4.5 7 8 4.5 12 4.5C16 4.5 19.5 7 22 12" stroke="#F8FAFC" stroke-width="2" stroke-linecap="round"/>'
+    '<path d="M5.5 15C7.2 11.7 9.4 10 12 10C14.6 10 16.8 11.7 18.5 15" stroke="#93C5FD" stroke-width="2" stroke-linecap="round"/>'
+    '<circle cx="12" cy="18.2" r="2.1" fill="#F8FAFC"/>'
     '</svg>'
 )
 
@@ -30,10 +30,21 @@ def esc(val: Any) -> str:
     return html.escape(str(val if val is not None else ""))
 
 
+_TONE_SYMBOL = {
+    "green": "✓",
+    "amber": "▲",
+    "pink": "✕",
+    "blue": "●",
+    "purple": "◈",
+    "neutral": "•",
+}
+
+
 def pill_html(label: str, tone: str = "neutral", dot: bool = True) -> str:
-    """Return escaped pill badge HTML."""
-    dot_markup = '<span class="ws-pill-dot"></span>' if dot else ""
-    return f'<span class="ws-pill {esc(tone)}">{dot_markup}{esc(label)}</span>'
+    """Return escaped pill badge HTML with semantic symbol + text (never color alone)."""
+    sym = _TONE_SYMBOL.get(tone, "•")
+    prefix = f'<span class="ws-pill-glyph" aria-hidden="true">{esc(sym)}</span>' if dot else ""
+    return f'<span class="ws-pill {esc(tone)}">{prefix}{esc(label)}</span>'
 
 
 def source_tone(source_type: str | None) -> str:
@@ -187,7 +198,7 @@ def render_kv_grid(
     grid_html = f'<div class="ws-kv-grid">{"".join(cells)}</div>'
     if title:
         title_html = (
-            f'<div style="font-size:0.9rem;font-weight:700;color:#1E1B2E;margin-bottom:0.65rem;">'
+            f'<div style="font-size:0.9rem;font-weight:700;color:var(--ws-text);margin-bottom:0.65rem;">'
             f'{esc(title)}</div>'
         )
         grid_html = title_html + grid_html
