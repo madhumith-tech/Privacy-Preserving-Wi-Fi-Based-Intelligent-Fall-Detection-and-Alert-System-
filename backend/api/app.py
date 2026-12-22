@@ -679,6 +679,23 @@ def create_app(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    @app.post("/pipeline/upload-demo-csv")
+    async def upload_and_replay_demo_csv(
+        file: UploadFile = File(...),
+        max_frames: int = Form(default=3600),
+        user: dict[str, Any] = Depends(require_roles("admin", "reviewer")),
+    ) -> dict[str, Any]:
+        content = await file.read()
+        try:
+            return svc.replay_uploaded_demo_csv(
+                original_filename=file.filename or "",
+                content=content,
+                max_frames=max_frames,
+                actor=str(user["sub"]),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     @app.post("/live/start")
     def start_live(
         req: LiveStartRequest,

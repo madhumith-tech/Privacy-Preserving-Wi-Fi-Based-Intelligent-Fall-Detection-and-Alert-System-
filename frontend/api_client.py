@@ -122,6 +122,19 @@ class WiFiSenseAPIClient:
             resp.raise_for_status()
             return resp.json()
 
+    def upload_demo_csv_replay(
+        self, filename: str, content: bytes, max_frames: int = 3600
+    ) -> dict[str, Any]:
+        with self._client() as client:
+            resp = client.post(
+                f"{self.base_url}/pipeline/upload-demo-csv",
+                files={"file": (filename, content)},
+                data={"max_frames": str(int(max_frames))},
+                headers=self._headers(),
+            )
+            resp.raise_for_status()
+            return resp.json()
+
     def label_session(
         self, session_id: str, start_utc: str, end_utc: str, label: str, notes: str = ""
     ) -> dict[str, Any]:

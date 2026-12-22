@@ -9,6 +9,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import tempfile
 import threading
 from typing import Any, Optional
 
@@ -1818,6 +1819,67 @@ class PipelineService:
             source_name=frames[0].source_name,
             device_id="playback_rx_01",
             data_path=str(path),
+            actor=actor,
+        )
+
+    def replay_uploaded_demo_csv(
+        self,
+        *,
+        original_filename: str,
+        content: bytes,
+        max_frames: int = 3600,
+        actor: str = "reviewer",
+    ) -> dict[str, Any]:
+        """Validate an uploaded .csv in memory/temp dir and replay it strictly as SIMULATED."""
+        if not original_filename or ".." in original_filename or "/" in original_filename or "\\" in original_filename:
+            raise ValueError("Invalid filename (path traversal characters not allowed).")
+        suffix = Path(original_filename).suffix.lower()
+        if suffix in {".pkl", ".pickle"}:
+            raise ValueError("Refusing untrusted pickle upload (.pkl/.pickle forbidden).")
+        if suffix != ".csv":
+            raise ValueError("Only .csv files are supported for live demo upload.")
+        if len(content) == 0:
+            raise ValueError("Uploaded CSV file is empty.")
+        if len(content) > MAX_UI_FILE_BYTES:
+            raise ValueError(f"Upload exceeds 20 MB limit ({len(content)} bytes).")
+        if b"\x00" in content:
+            raise ValueError("Binary/null bytes are not allowed in CSV uploads.")
+
+        bounded_frames = max(10, min(int(max_frames), 3600))
+        with tempfile.TemporaryDirectory(prefix="wifisense_demo_csv_") as tmpdir:
+            tmp_path = Path(tmpdir) / f"demo_upload_{uuid.uuid4().hex}.csv"
+            tmp_path.write_bytes(content)
+            adapter = FilePlaybackAdapter(
+                file_path=tmp_path,
+                source_type=DataSourceType.SIMULATED,
+                source_name="uploaded_demo_csv",
+                device_id="sim_rx_01",
+                assumed_rate_hz=self.pre_cfg.target_rate_hz,
+                strict=True,
+            )
+            try:
+                with adapter:
+                    frames = list(adapter.iter_frames(max_frames=bounded_frames))
+            except Exception as exc:  # noqa: BLE001
+                raise ValueError(f"Uploaded CSV could not be parsed as CSI frames: {exc}") from exc
+
+        if not frames or any(not f.amplitudes for f in frames):
+            raise ValueError("Uploaded CSV contains no valid CSI frames.")
+
+        # Always enforce SIMULATED provenance regardless of any source_type column in the CSV.
+        forced_frames = [
+            fr.model_copy(update={"source_type": DataSourceType.SIMULATED}) for fr in frames
+        ]
+        sess_id = f"csv_demo_{uuid.uuid4().hex[:8]}"
+        return self.run_replay_pipeline(
+            frames=forced_frames,
+            session_id=sess_id,
+            source_type=DataSourceType.SIMULATED,
+            source_name="uploaded_demo_csv",
+            device_id="sim_rx_01",
+            participant_id="DEMO_RESIDENT_01" if self.demo_mode else "P_SIM_01",
+            environment_id="demo_room_01" if self.demo_mode else "sim_room_01",
+            data_path=None,
             actor=actor,
         )
 

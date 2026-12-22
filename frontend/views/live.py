@@ -182,6 +182,31 @@ def render_live(client: WiFiSenseAPIClient, role: str) -> None:
                             "no data",
                             "No eligible <= 20 MB replay files found in datasets/.",
                         )
+
+        with st.expander("Upload CSV & Test as Live Demo (<= 20 MB)", expanded=False):
+            st.caption(
+                "Upload a CSI .csv file (subcarrier_*/sc_*/amp_*, amplitudes_json, WiFall data I/Q, "
+                "or ESP32 CSI_DATA) to test it through the pipeline strictly as SIMULATED replay."
+            )
+            demo_up = st.file_uploader(
+                "Choose CSI .csv file (<= 20 MB; .pkl forbidden)",
+                type=["csv"],
+                key="demo_csv_replay_uploader",
+            )
+            if demo_up is not None and st.button(
+                "Upload CSV & Run Live Demo Test", type="primary", key="btn_upload_demo_csv"
+            ):
+                try:
+                    with st.spinner("Validating CSV and running FastAPI demo pipeline..."):
+                        snap = client.upload_demo_csv_replay(demo_up.name, demo_up.getvalue())
+                    render_callout(
+                        "CSV Demo Replay Completed",
+                        f"Session {snap['session_id']} completed ({len(snap['decisions'])} windows, "
+                        f"{len(snap['alerts_raised'])} SIMULATED replay alert(s) raised).",
+                        tone="green",
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    handle_view_error(exc)
     else:
         render_callout(
             "Read-Only Role",
