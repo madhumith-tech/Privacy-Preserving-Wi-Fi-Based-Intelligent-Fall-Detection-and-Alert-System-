@@ -163,6 +163,8 @@ CREATE TABLE IF NOT EXISTS logs (
 
 def _apply_migrations(conn: sqlite3.Connection) -> list[int]:
     """Run additive, versioned SQLite migrations while preserving all existing tables & rows."""
+    from datetime import datetime, timezone
+
     conn.execute("PRAGMA foreign_keys = ON;")
     conn.execute(
         """
@@ -178,26 +180,15 @@ def _apply_migrations(conn: sqlite3.Connection) -> list[int]:
         for row in conn.execute("SELECT version FROM schema_migrations").fetchall()
     }
     newly_applied: list[int] = []
-    if 1 not in applied:
-        conn.executescript(MIGRATION_V1_SQL)
-        from datetime import datetime, timezone
-
-        now_iso = datetime.now(timezone.utc).isoformat()
-        conn.execute(
-            "INSERT INTO schema_migrations (version, name, applied_at_utc) VALUES (?, ?, ?)",
-            (1, "stages5_7_confirmation_guardians_notifications", now_iso),
-        )
-        newly_applied.append(1)
-    if 2 not in applied:
-        conn.executescript(MIGRATION_V2_SQL)
-        from datetime import datetime, timezone
-
-        now_iso = datetime.now(timezone.utc).isoformat()
-        conn.execute(
-            "INSERT INTO schema_migrations (version, name, applied_at_utc) VALUES (?, ?, ?)",
-            (2, "stages8_9_location_hospitals_totp", now_iso),
-        )
-        newly_applied.append(2)
+    for version, name, sql in MIGRATIONS:
+        if version not in applied:
+            conn.executescript(sql)
+            now_iso = datetime.now(timezone.utc).isoformat()
+            conn.execute(
+                "INSERT INTO schema_migrations (version, name, applied_at_utc) VALUES (?, ?, ?)",
+                (version, name, now_iso),
+            )
+            newly_applied.append(version)
     conn.commit()
     return newly_applied
 
@@ -446,6 +437,12 @@ CREATE INDEX IF NOT EXISTS idx_notification_logs_event ON notification_logs(even
 CREATE INDEX IF NOT EXISTS idx_guardian_responses_event ON guardian_responses(event_id);
 CREATE INDEX IF NOT EXISTS idx_person_history_event ON person_response_history(event_id);
 """
+
+
+MIGRATIONS: tuple[tuple[int, str, str], ...] = (
+    (1, "stages5_7_confirmation_guardians_notifications", MIGRATION_V1_SQL),
+    (2, "stages8_9_location_hospitals_totp", MIGRATION_V2_SQL),
+)
 
 
 def init_database(db_path: str | Path) -> Path:

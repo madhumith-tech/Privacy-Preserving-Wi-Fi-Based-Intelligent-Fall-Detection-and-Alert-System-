@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 
 from backend.alerts.notifier import SMTPConfig, SMTPNotifier, mask_email
 from backend.api.app import create_app
-from backend.database.schema import init_database
+from backend.database.schema import MIGRATIONS, init_database
 
 
 class _FakeSMTP:
@@ -198,7 +198,9 @@ def test_additive_migration_preserves_existing_rows_and_is_idempotent(tmp_path: 
             "notification_logs",
         } <= tables
         assert conn.execute("SELECT COUNT(*) FROM environments").fetchone()[0] == 1
-        assert conn.execute("SELECT version FROM schema_migrations").fetchall() == [(1,)]
+        assert conn.execute("SELECT version FROM schema_migrations ORDER BY version").fetchall() == [
+            (v,) for v, _, _ in MIGRATIONS
+        ]
 
 
 def test_guardian_crud_rbac_pii_masking_and_secret_protection(tmp_path: Path, monkeypatch) -> None:
